@@ -3136,7 +3136,9 @@ static irecv_error_t irecv_send_command_raw(irecv_client_t client, const char* c
 	}
 
 	if (length > 0) {
-		irecv_usb_control_transfer(client, 0x40, b_request, 0, 0, (unsigned char*) command, length + 1, USB_TIMEOUT);
+		uint32_t rv = 0;
+		int r = irecv_usb_control_transfer_retval(client, 0x40, b_request, 0, 0, (unsigned char*) command, length + 1, USB_TIMEOUT, &rv);
+		debug("send_command_raw '%s' bReq=%u -> r=%d rv=0x%x", command, b_request, r, rv);
 	}
 
 	return IRECV_E_SUCCESS;

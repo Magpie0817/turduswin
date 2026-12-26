@@ -2051,10 +2051,15 @@ int idevicerestore_start(struct idevicerestore_client_t* client)
 			char* manifest_bin = NULL;
 			size_t manifest_len = 0;
 			logger(LL_INFO, "Downloading %s\n", "BuildManifest.plist");
-			if (fragmentzip_download_to_memory(fragment, "BuildManifest.plist", &manifest_bin, &manifest_len, fragmentzip_callback)) {
-				logger(LL_ERROR, "Could not find %s\n", "BuildManifest.plist");
-				fragmentzip_close(fragment);
-				return -1;
+			{
+				int ferr = fragmentzip_download_to_memory(fragment, "BuildManifest.plist", &manifest_bin, &manifest_len, fragmentzip_callback);
+				if (ferr) {
+					logger(LL_ERROR, "Could not find %s (err=%d, cd_entries=%llu, zip64=%d, length=%llu)\n",
+						"BuildManifest.plist", ferr, (unsigned long long)fragment->cd_entries,
+						fragment->isZIP64, (unsigned long long)fragment->length);
+					fragmentzip_close(fragment);
+					return -1;
+				}
 			}
 			if (!manifest_bin) {
 				logger(LL_ERROR, "Could not allocate %s buffer\n", "BuildManifest.plist");

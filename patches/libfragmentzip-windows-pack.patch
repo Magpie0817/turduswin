@@ -1,0 +1,14 @@
+--- a/include/libfragmentzip/libfragmentzip.h
++++ b/include/libfragmentzip/libfragmentzip.h
+@@ -188,6 +188,11 @@
+ 
+ const char* fragmentzip_version();
+ 
++#ifdef _WIN32
++/* close the pack(1) pushed at the top of this header (fixes zlib z_stream layout on Windows) */
++#pragma pack(pop)
++#endif
++
+ #ifdef __cplusplus
+ }
+ #endif

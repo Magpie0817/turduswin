@@ -43,7 +43,8 @@ usbmuxd_lite/            usbmuxd-compatible daemon (own code, GPL-3.0)
   `_irecv_handle_device_add_imag`) because the original event source is
   invisible once imagxhci owns the controller. Device PIDs are filtered so the
   scanner only follows Apple DFU / recovery / restore / normal devices it can
-  handle.
+  handle. Recovery-mode commands log their control-transfer result (visible
+  with `-dd`).
 
 ### idevicerestore fork
 
@@ -53,6 +54,11 @@ usbmuxd_lite/            usbmuxd-compatible daemon (own code, GPL-3.0)
 * `src/win_compat.h` (new) + `#ifdef _WIN32` includes: `posix_memalign()` shim
   for mingw (the callers only need 8-byte alignment and free with `free()`).
 * `src/libDER/oids.h`: define `__unused` for `_WIN32` / `__MINGW32__`.
+* `src/common.c`: initialise the progress mutex through `thread_once` before
+  every lock. On Windows an uninitialised `CRITICAL_SECTION` crashes once the
+  filesystem is already cached (no earlier `register_progress` call).
+* `src/idevicerestore.c`: report the `libfragmentzip` error code when a base
+  component cannot be downloaded.
 * `src/stuff/extract_blobs.py` (new): regenerates the embedded `*_bin.c` arrays
   from the official turdus_merula binary. The generated blobs are **not**
   committed (they are `.gitignore`d upstream as well).
@@ -82,7 +88,7 @@ usbmuxd_lite/            usbmuxd-compatible daemon (own code, GPL-3.0)
 | usbmuxd_lite | `idevice_id -l` on iPhone 8 Plus (normal mode) | ✅ lists the UDID |
 | usbmuxd_lite | `ideviceinfo` through mux to lockdownd (port 62078) | ✅ connects, stops at the trust prompt (pairing dialog pending on screen) |
 | idevicerestore fork | builds `turdus_merula.exe` (v1.3r3), `--show-hash` | ✅ blob SHA-384 matches the official release |
-| idevicerestore fork | full downgrade / restore flow | ⏳ not run on hardware yet (needs A9/A10 in pwned DFU) |
+| idevicerestore fork | full downgrade / restore flow | 🟡 A10 (iPhone9,1, iOS 11.0 tethered, gaster `PWND:[checkm8]` DFU): iBSS uploads, device enters recovery, Baseband/SE/RestoreSEP fetched, RestoreRamDisk/DeviceTree/RestoreSEP/KernelCache uploaded, then `ramdisk`/`devicetree`/`rsepfirmware` are STALLed by iBoot and `bootx` does not boot the ramdisk |
 
 The upstream fork supports A9/A9X and A10/A10X recovery/downgrade; A11+ is not
 supported by turdus_merula.
@@ -118,9 +124,13 @@ Use one install prefix (here `$PREFIX`):
    ```
 
 3. **libfragmentzip** — the turdus fork
-   (`turdus-m3rula/libfragmentzip`), installed into the same prefix:
+   (`turdus-m3rula/libfragmentzip`), installed into the same prefix. Apply
+   `patches/libfragmentzip-windows-pack.patch` first: its Windows header pushes
+   `#pragma pack(1)` and never pops it, which gives `z_stream` (and any struct
+   defined after the include) the wrong layout on mingw:
 
    ```bash
+   patch -p1 < ../patches/libfragmentzip-windows-pack.patch
    ./autogen.sh && ./configure --prefix="$PREFIX" && make -j4 && make install
    ```
 
@@ -162,12 +172,22 @@ Use one install prefix (here `$PREFIX`):
 
 ## Known limitations / TODO
 
-* **The full turdus_merula flow has not been verified on hardware yet.** After
-  uploading iBSS, the fork waits for the device to re-enumerate in "yolo
-  (checkra1n) DFU mode" with `YOLO:checkra1n` in the serial string
-  (`dfu_get_yolo_checkra1n`); only the initial `PWND:[checkm8]` check has been
-  relaxed so far. What the device reports after iBSS with our gaster payload
-  still has to be observed on a real A9/A10.
+* **The full turdus_merula restore has not been completed on hardware yet.**
+  On A10 (single-stage iBoot) the flow reaches the recovery-mode restore stage
+  (iBSS uploads and boots into recovery) and then iBoot STALLs the image
+  commands `setpicture 4`, `ramdisk`, `devicetree`, `rsepfirmware` while
+  `getenv`/`setenv`/`saveenv`/`bgcolor` succeed; `bootx` is accepted but the
+  device never switches to restore mode. The TSS ticket is fetched from the
+  latest signed *base* firmware, so target-version components are stitched
+  against digests that do not cover them (verified for `signed-SEP.img4`).
+  Upstream's flow pwns DFU with `turdusra1n` (`PWND:[yolo]`), whose payload
+  reportedly includes an "iBoot patch"; a gaster `PWND:[checkm8]` payload only
+  gets past the entry check (`dfu_get_pwned_dfu`), so this extra patch is the
+  suspected missing piece. The `YOLO:checkra1n` path used for second-stage
+  SoCs is not reachable with a gaster payload either.
+* A pwned DFU device can report state 8 (`dfuMANIFEST-WAIT-RESET`) instead of
+  state 2 after `xtest apwn`; `irecv_send_buffer` then aborts with "Unexpected
+  state 8". One port reset / driver reopen returns it to state 2.
 * **Do not run `usbmuxd_lite` while `xtest apwn` is in progress** — both use
   EP0 on the same controller; the 400 ms mux probe can collide with the
   timing-sensitive SETUP stage. Start usbmuxd_lite after pwn (or during
