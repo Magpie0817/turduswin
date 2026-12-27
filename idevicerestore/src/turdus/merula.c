@@ -2864,5 +2864,11 @@ int dfu_get_pwned_dfu(struct idevicerestore_client_t* client)
 	if (ptr) {
 		return 0;
 	}
+	/* checkra1n/ra1npoc yolo payload（xtest apwn13）只在串号写 YOLO:checkra1n，
+	   不带 PWND 前缀；yolo DFU 本身就是带 iBoot patch 的 pwned DFU */
+	ptr = strstr(device_info->serial_string, "YOLO:checkra1n");
+	if (ptr) {
+		return 0;
+	}
 	return -1;
 }
