@@ -177,11 +177,13 @@ static int imag_control_transfer_retval(irecv_client_t client, uint8_t bm_reques
 		if (n >= 0) break;
 		/* PongoOS（checkra1n）偶尔在忙的时候把控制请求 STALL 掉，稍等再发一次
 		   就好（驱动在 STALL 后已 Reset EP0，重发是干净的）。只对 Pongo 模式做。 */
-		if (client && client->mode == IRECV_K_PONGO_MODE && cc == 6 && tries < 8) {
+		if (client && client->mode == IRECV_K_PONGO_MODE && cc == 6 && tries < 25) {
 			tries++;
 			debug("imag_ctrl STALL retry %d rt=%02x req=%02x w=%u\n",
 			      tries, bm_request_type, b_request, w_length);
-			Sleep(2);
+			/* STALL 常发生在 bulk 刚结束后的 0xa1/2；给设备 USB 栈一点时间，
+			   不要 2ms 连发把它再次打挂。 */
+			Sleep(10);
 			continue;
 		}
 		break;
@@ -297,6 +299,7 @@ static int imag_bulk_xfer(irecv_client_t client, unsigned char endpoint, unsigne
         }
         if (length == 0) break;
     }
+    if (!is_in && client && client->mode == IRECV_K_PONGO_MODE) Sleep(2);
     if (transferred) *transferred = total;
     return 0;
 }
