@@ -26,6 +26,12 @@ libirecovery/            turdus-m3rula/libirecovery @ sephaxx (LGPL-2.1) + imagx
 usbmuxd_lite/            usbmuxd-compatible daemon (own code, GPL-3.0)
   usbmuxd_lite.c
   build.sh
+tools/                   small standalone helpers used for the A10 tether boot
+  sendboot.c             send iBoot.img4 to PWND:[yolo] DFU (turdusra1n's DFU upload, no reset)
+  sendpongo.c            send PongoOS to YOLO:checkra1n download mode
+  tetherpongo.c          Pongo shell: sep_racer -> SEP -> kpf_tethered -> bootux
+  reccmd.c / envtool.c   raw recovery-mode command / NVRAM helper
+  pongo_shc.h            lz4-decode bootstrap blob (shared by the pongo senders)
 ```
 
 ## What was changed
@@ -79,8 +85,55 @@ usbmuxd_lite/            usbmuxd-compatible daemon (own code, GPL-3.0)
 * Probing is DFU-safe: already-addressed ports are never reset, and an Apple
   device in DFU / recovery mode (`0x1227`, `0x1222`, `0x1280`–`0x1283`,
   `0x1338`) puts the scanner to sleep for 15 s.
+* Recovery-mode / normal-mode USB mux is a **byte stream**: one 16 KB bulk IN
+  packet may hold a whole 36-byte ACK frame followed by the next frame (or
+  the head of a larger one), and a frame may span several packets. The RX
+  path is now a 256 KB stream buffer sliced by `header.length` (multi-frame
+  and split-frame safe, bad headers logged with hex). Previously
+  "one transfer = one frame" dropped such packets, which stalled restore
+  right after NORData.
+* Device→host TCP data must advance `tx_ack` by the delivered payload length
+  (otherwise the ACK number never moves and the device stops sending).
+* ASR connect race: the device pushes the ASR `Initiate` plist within ~1 ms of
+  the TCP handshake, before our `RESULT_OK` is written to the client socket.
+  Each `muxconn` now has a `ready/pre` buffer; device data arriving before
+  `RESULT_OK` is queued and flushed after it (libimobiledevice otherwise
+  reads the plist as the connect result and fails, retrying forever).
+* RX bulk-IN timeout lowered to 10 ms so `raw_pipe` (usbmux client writes)
+  can grab EP0 between RX polls; frame payload raised to 48 KB. Throughput in
+  restore went from ~140 KB/s to ~3.2 MB/s (3.05 GB filesystem in 16 min).
 
-## Verified so far (2026-12-26)
+### tools (A10 tether boot helpers)
+
+These replicate the Windows-side equivalents of `turdusra1n -D` / `-t`
+(no Linux needed). Sequence on an iPhone 7 (A10, CPID 0x8010) with the
+device in normal DFU:
+
+1. `A10_TETHER=1 A10_PFFLAG_D=1 xtest.exe apwn13L 1` (imagxhci repo) ->
+   `PWND:[yolo]` DFU. The two env vars apply the `turdusra1n -t` stage1
+   patches (ForceDFU at 0xe2c/0xe30, patchfinder flags 0x5 -> 0xD).
+2. `sendboot.exe <personalized iBoot.img4>` — DFU upload in 0x800 chunks with
+   `wValue = chunk index`, trailing `dfu_xbuf` + CRC32, ZLP, then poll
+   GETSTATUS until 6 -> 7 -> 8. **No USB reset** (a port reset here aborts
+   iBoot and drops the device back to Recovery). Device re-enumerates as
+   `YOLO:checkra1n` (PID 0x1227, iBoot "download mode").
+3. `sendpongo.exe` — decompress the embedded zstd `Pongo_bin`, apply
+   `patch_pongo(sigcheck=1)` + LZ4_HC with the `lz4dec` shc bootstrap, then
+   `irecv_send_pongo` (0x21/1 chunks, wValue 0, CLRSTATUS). Device becomes
+   PongoOS (PID 0x4141).
+4. `tetherpongo.exe <signed-SEP.img4> <SEP.im4p>` — Pongo shell state machine
+   reconstructed from the official `turdusra1n -t` binary (mode 0x84):
+   `sep_racer`(1211568) + `modload`, `sepfw` + `sep sepfw`, `sep` payload +
+   `sep payload`, `sep sep_flag 0x12`, `sep pwn`, `kpf_tethered`(92296) +
+   `modload`, `kpf-tethered`, `bootux`. The device then reboots and boots the
+   installed iOS (KPF applies its patchset to the 12.0 kernelcache).
+
+Note the differences from the restore-time Pongo shell: sep_flag is `0x12`
+(restore uses `7`), and the final command is `bootux` (unpatched-XNU path
+with the KPF hooks active); `bootx` is only used by the `-r checkra1n`
+jailbreak path.
+
+## Verified so far (2026-12-27)
 
 | Piece | Test | Result |
 |---|---|---|
@@ -88,7 +141,9 @@ usbmuxd_lite/            usbmuxd-compatible daemon (own code, GPL-3.0)
 | usbmuxd_lite | `idevice_id -l` on iPhone 8 Plus (normal mode) | ✅ lists the UDID |
 | usbmuxd_lite | `ideviceinfo` through mux to lockdownd (port 62078) | ✅ connects, stops at the trust prompt (pairing dialog pending on screen) |
 | idevicerestore fork | builds `turdus_merula.exe` (v1.3r3), `--show-hash` | ✅ blob SHA-384 matches the official release |
-| idevicerestore fork | full downgrade / restore flow | 🟡 A10 (iPhone9,1, iOS 11.0 tethered, pwned with `xtest apwn13L` -> `PWND:[yolo]`): iBSS -> recovery -> yolo DFU -> PongoOS (sep_racer, SEPROM exploit, ApImg4Ticket, RestoreSEP, SEP, kpf, overlay, bootux) -> **restore mode reached** (`connected to com.apple.mobile.restored, version 15`), HardwareInfo + NORData sent; stalls waiting for the next restored message after NORData (RX zero-packet issue being fixed). Earlier gaster `PWND:[checkm8]` runs stalled at `ramdisk`/`devicetree`/`rsepfirmware` STALL - fixed by using the checkra1n yolo payload |
+| idevicerestore fork | full restore: A10 iPhone 7 (iPhone9,1) tethered **iOS 12.0 (16A366)**, pwn `apwn13L` -> `PWND:[yolo]` -> iBSS -> recovery -> yolo DFU -> PongoOS (sep_racer, SEPROM exploit, ApImg4Ticket, RestoreSEP, SEP, kpf, overlay, bootux) -> restore mode -> **3.05 GB filesystem (3.2 MB/s)**, baseband, SE firmware, all checkpoints -> `Restore Finished` / `DONE` | ✅ |
+| tether boot (Windows) | A10 iPhone 7 reboot from restored iOS 12.0: `A10_TETHER=1 A10_PFFLAG_D=1 xtest apwn13L` -> `sendboot iBoot.img4` -> `YOLO:checkra1n` -> `sendpongo` -> `tetherpongo` (SEP exploit, KPF `Applied patchset in 94 ms`, `bootux`) -> device reboots into iOS 12.0 **Hello setup screen** | ✅ |
+| driver 1.0.0.84 | bulk IN/OUT completion events matched to their own TRB (`EvtWaitTransferMatch`) | ✅ no more spurious 16 KB all-zero packets after multi-MB writes |
 
 The upstream fork supports A9/A9X and A10/A10X recovery/downgrade; A11+ is not
 supported by turdus_merula.
@@ -174,16 +229,14 @@ Use one install prefix (here `$PREFIX`):
 
 ## Known limitations / TODO
 
-* **The full turdus_merula restore has not been completed on hardware yet.**
-  Current state on A10 (iPhone 7, iPhone9,1, tethered iOS 11.0): the flow
-  runs iBSS -> recovery -> yolo DFU -> PongoOS -> restore mode and sends
-  HardwareInfo and NORData; it then stalls waiting for the next message from
-  restored because the first reply after NORData arrived as a zeroed 16 KB
-  bulk IN packet in usbmuxd_lite (the 15 ms RX poll kept stopping/resetting
-  the bulk IN endpoint; raised to 250 ms and header bytes are now logged).
-  Known flaky spots from upstream also apply: the SEPROM exploit and the
-  `bootux` hand-off occasionally fail/fall back to recovery - just re-enter
-  DFU and retry.
+* A10 tethered restore to iOS 12.0 is working end to end (see table above);
+  iOS 11.x tethered boot on A10 was unreliable in testing (6 attempts, 1
+  success), so iOS 12+ is recommended. Upstream-flaky spots still apply: the
+  SEPROM exploit and the `bootux` hand-off occasionally fail/park in PongoOS
+  or fall back to recovery - reboot to DFU and retry.
+* Jailbreak (`turdusra1n -r`: checkra1n KPF + checkra1n ramdisk + `bootx`)
+  is not implemented in the tools yet; `tetherpongo` only does the plain
+  tethered boot chain (`bootux`).
 * Fixed Windows-port issues found along the way: libfragmentzip's leaked
   `#pragma pack(1)` (see patches/), `prog_mutex` not initialised in
   `finalize_progress`, libirecovery event scanner and usbmuxd_lite fighting
@@ -216,3 +269,7 @@ Use one install prefix (here `$PREFIX`):
 * `usbmuxd_lite/` — original code for this project, GPL-3.0.
 * [imagxhci](https://github.com/Magpie0817/imagxhci) — GPL-3.0 kernel driver
   this port depends on.
+
+(`tools/` needs the generated blobs first: run
+`python idevicerestore/src/stuff/extract_blobs.py /path/to/official/turdus_merula`
+so `stuff/*_bin.c` exist; then `bash tools/build.sh`.)

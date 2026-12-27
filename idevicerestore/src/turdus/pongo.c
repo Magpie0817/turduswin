@@ -343,6 +343,23 @@ int pongo_shell(struct idevicerestore_client_t* idr_client, struct irecv_device 
 							}
 						}
 					}
+					/* 把 Pongo 控制台输出记进日志（SEPROM/模块/boot 的设备侧进度与报错只能从这里看） */
+					if (!catch && r32 > 0) {
+						char pbuf[1100];
+						uint32_t k, j = 0, n = r32;
+						if (n > 1024) n = 1024;
+						for (k = 0; k < n && j < sizeof(pbuf) - 2; k++) {
+							unsigned char ch = (unsigned char)buf[outpos + k];
+							if (ch == '\r') continue;
+							if (ch == '\n') pbuf[j++] = '\n';
+							else if (ch == '\t') pbuf[j++] = ' ';
+							else if (ch >= 0x20 && ch < 0x7f) pbuf[j++] = (char)ch;
+						}
+						if (j > 0) {
+							pbuf[j] = 0;
+							logger(LL_INFO, "PONGO> %s\n", pbuf);
+						}
+					}
 					outpos += r32;
 					if (outpos > 0x1000) {
 						memmove(buf, buf + outpos - 0x1000, 0x1000);

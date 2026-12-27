@@ -63,7 +63,7 @@ struct usbmuxd_header {
 /* 设备侧 mux 协议 */
 #define USB_MRU 16384
 #define USB_MTU (3 * 16384)
-#define DEV_MRU 65536
+#define DEV_MRU 262144
 
 #define MUX_PROTO_VERSION 0
 #define MUX_PROTO_CONTROL 1
@@ -107,6 +107,9 @@ typedef struct muxconn {
     uint32_t rx_seq, rx_ack, rx_win;
     uint32_t tx_win;
     uint32_t max_payload;
+    int ready;              /* 1 = 已把 RESULT_OK 发给客户端，设备数据可以直接写 socket */
+    unsigned char *pre;     /* ready 之前设备推来的数据先攒在这里（如 ASR 的 Initiate plist） */
+    uint32_t prelen, precap;
 } muxconn;
 
 typedef struct muxdev {
@@ -586,57 +589,47 @@ static void device_tcp_input_locked(const unsigned char *buf, int len)
             return;
         }
         if (plen) {
-            if (send_all(c->sock, payload, (int)plen) != 0) {
+            if (!c->ready) {
+                /* 客户端还没收到 usbmuxd 的 RESULT_OK：先缓存，发完 RESULT_OK 再补写，
+                   否则这些字节会插在 Result plist 前面把协议流搞乱。
+                   ASR 端口连上后设备 ~1ms 就推 Initiate plist，必中这个竞态。 */
+                if (c->prelen + plen > (1u << 20)) {
+                    logmsg("conn %u->%u pre buffer overflow (%u+%u)", c->sport, c->dport, c->prelen, plen);
+                    c->state = CONN_DEAD;
+                    shutdown(c->sock, SD_BOTH);
+                    return;
+                }
+                if (c->prelen + plen > c->precap) {
+                    uint32_t nc = c->precap ? c->precap * 2 : 4096;
+                    while (nc < c->prelen + plen) nc *= 2;
+                    unsigned char *np = (unsigned char *)realloc(c->pre, nc);
+                    if (!np) {
+                        c->state = CONN_DEAD;
+                        shutdown(c->sock, SD_BOTH);
+                        return;
+                    }
+                    c->pre = np;
+                    c->precap = nc;
+                }
+                memcpy(c->pre + c->prelen, payload, plen);
+                c->prelen += plen;
+            } else if (send_all(c->sock, payload, (int)plen) != 0) {
                 c->state = CONN_DEAD;
                 shutdown(c->sock, SD_BOTH);
                 return;
             }
+            c->tx_ack += plen;      /* 对设备数据的确认号要按已交付字节推进 */
         }
         send_tcp_locked(c, TH_ACK, NULL, 0);
     }
 }
 
-/* 收包重组并分发。调用者持有 g_lock */
-static void mux_input_locked(const unsigned char *buf, int len)
+/* 处理一个完整 mux 帧。调用者持有 g_lock */
+static void mux_handle_frame_locked(const unsigned char *buf, int len, uint32_t proto)
 {
-    const struct mux_header *mh;
-    uint32_t proto, mlen;
+    const struct mux_header *mh = (const struct mux_header *)buf;
     int hsz;
 
-    if (g_dev.pktlen) {
-        if (len + g_dev.pktlen > (int)sizeof(g_dev.pktbuf)) { g_dev.pktlen = 0; return; }
-        memcpy(g_dev.pktbuf + g_dev.pktlen, buf, len);
-        mh = (const struct mux_header *)g_dev.pktbuf;
-        if (len < USB_MRU || ntohl(mh->length) == (uint32_t)(len + g_dev.pktlen)) {
-            buf = g_dev.pktbuf;
-            len += g_dev.pktlen;
-            g_dev.pktlen = 0;
-        } else {
-            g_dev.pktlen += len;
-            return;
-        }
-    } else {
-        mh = (const struct mux_header *)buf;
-        if (len == USB_MRU && (uint32_t)len < ntohl(mh->length)) {
-            if (ntohl(mh->length) <= sizeof(g_dev.pktbuf)) {
-                memcpy(g_dev.pktbuf, buf, len);
-                g_dev.pktlen = len;
-            }
-            return;
-        }
-    }
-
-    mh = (const struct mux_header *)buf;
-    if (len < 8) return;
-    proto = ntohl(mh->protocol);
-    mlen = ntohl(mh->length);
-    if ((int)mlen != len) {
-        logmsg("mux packet size mismatch: hdr=%u got=%d proto=%u head=%02x%02x%02x%02x%02x%02x%02x%02x %02x%02x%02x%02x%02x%02x%02x%02x",
-               mlen, len, proto,
-               buf[0],buf[1],buf[2],buf[3],buf[4],buf[5],buf[6],buf[7],
-               buf[8],buf[9],buf[10],buf[11],buf[12],buf[13],buf[14],buf[15]);
-        return;
-    }
     if (g_dev.version >= 2) g_dev.rx_seq = ntohs(mh->rx_seq);
     hsz = (g_dev.version < 2) ? 8 : 16;
 
@@ -671,6 +664,51 @@ static void mux_input_locked(const unsigned char *buf, int len)
     }
 }
 
+/* 收包：USB 是一个字节流（一次 bulk IN 可能含多帧拼接，也可能只是一帧的片段），
+   必须先攒进流缓冲再按 header.length 切帧。调用者持有 g_lock */
+static void mux_input_locked(const unsigned char *buf, int len)
+{
+    if (len <= 0) return;
+
+    if (g_dev.pktlen + len > (int)sizeof(g_dev.pktbuf)) {
+        logmsg("mux rx overflow: have=%d add=%d (drop)", g_dev.pktlen, len);
+        g_dev.pktlen = 0;
+        return;
+    }
+    memcpy(g_dev.pktbuf + g_dev.pktlen, buf, len);
+    g_dev.pktlen += len;
+
+    while (g_dev.pktlen >= 8) {
+        const struct mux_header *mh = (const struct mux_header *)g_dev.pktbuf;
+        uint32_t proto = ntohl(mh->protocol);
+        uint32_t mlen = ntohl(mh->length);
+        int hsz = (g_dev.version >= 2) ? 16 : 8;
+
+        if (mlen < (uint32_t)hsz || mlen > (uint32_t)sizeof(g_dev.pktbuf)) {
+            int nz = 0, first_nz = -1, last_nz = -1;
+            int q;
+            for (q = 0; q < g_dev.pktlen; q++) {
+                if (g_dev.pktbuf[q]) { nz++; if (first_nz < 0) first_nz = q; last_nz = q; }
+            }
+            logmsg("mux rx bad header: proto=%u len=%u have=%d nz=%d first_nz=%d last_nz=%d head=%02x%02x%02x%02x%02x%02x%02x%02x %02x%02x%02x%02x%02x%02x%02x%02x",
+                   proto, mlen, g_dev.pktlen, nz, first_nz, last_nz,
+                   g_dev.pktbuf[0],g_dev.pktbuf[1],g_dev.pktbuf[2],g_dev.pktbuf[3],
+                   g_dev.pktbuf[4],g_dev.pktbuf[5],g_dev.pktbuf[6],g_dev.pktbuf[7],
+                   g_dev.pktbuf[8],g_dev.pktbuf[9],g_dev.pktbuf[10],g_dev.pktbuf[11],
+                   g_dev.pktbuf[12],g_dev.pktbuf[13],g_dev.pktbuf[14],g_dev.pktbuf[15]);
+            g_dev.pktlen = 0;
+            return;
+        }
+        if (g_dev.pktlen < (int)mlen) break;   /* 帧未收全，等下一次 bulk IN */
+
+        mux_handle_frame_locked(g_dev.pktbuf, (int)mlen, proto);
+        if ((int)mlen < g_dev.pktlen) {
+            memmove(g_dev.pktbuf, g_dev.pktbuf + mlen, g_dev.pktlen - (int)mlen);
+        }
+        g_dev.pktlen -= (int)mlen;
+    }
+}
+
 static DWORD WINAPI dev_rx_thread(LPVOID p)
 {
     int gen = (int)(intptr_t)p;
@@ -685,10 +723,16 @@ static DWORD WINAPI dev_rx_thread(LPVOID p)
         LeaveCriticalSection(&g_lock);
         if (!alive) break;
         EnterCriticalSection(&g_usb);
-        r = imag_bulk_in(g_dev.ep_in, buf, USB_MRU, 250, &got, &cc);
+        /* 超时太大会让 rx 线程长时间占着 g_usb，raw_pipe 发一帧要等 250ms
+           （NORData 实测只有 ~140KB/s）。改 10ms 腾出锁；只有真正报错才打日志
+           （0xffff0020 = 超时标记）。 */
+        r = imag_bulk_in(g_dev.ep_in, buf, USB_MRU, 10, &got, &cc);
         LeaveCriticalSection(&g_usb);
-        if (r != 0 || got <= 0) continue;
-        logmsg("bulk_in got=%d", got);
+        if (r != 0 || got <= 0) {
+            if (cc != 0xffff0020u) logmsg("bulk_in %s cc=%08x got=%d", (r != 0) ? "err" : "zero", cc, got);
+            continue;
+        }
+        logmsg("bulk_in got=%d cc=%08x", got, cc);
         EnterCriticalSection(&g_lock);
         if (g_dev.used && g_dev.gen == gen) mux_input_locked(buf, got);
         LeaveCriticalSection(&g_lock);
@@ -733,6 +777,9 @@ static void mux_dev_stop(void)
         muxconn *c = &g_dev.conns[i];
         if (c->used) {
             if (c->sock != INVALID_SOCKET) socks[nsock++] = c->sock;
+            if (c->pre) { free(c->pre); c->pre = NULL; }
+            c->prelen = c->precap = 0;
+            c->ready = 0;
             c->used = 0;
             c->state = CONN_DEAD;
         }
@@ -960,7 +1007,7 @@ static DWORD WINAPI dev_thread(LPVOID p)
 /* 连接成功后：把客户端 socket 的字节流按 TCP 帧发到设备。返回后连接已释放。 */
 static void raw_pipe(SOCKET s, int ci)
 {
-    static unsigned char buf[32768];
+    static unsigned char buf[49152];
     for (;;) {
         uint32_t sendable, sent;
         int st;
@@ -999,6 +1046,9 @@ static void raw_pipe(SOCKET s, int ci)
         muxconn *c = &g_dev.conns[ci];
         if (c->used) {
             if (c->state == CONN_CONNECTED) send_tcp_locked(c, TH_RST, NULL, 0);
+            if (c->pre) { free(c->pre); c->pre = NULL; }
+            c->prelen = c->precap = 0;
+            c->ready = 0;
             c->used = 0;
             c->state = CONN_DEAD;
         }
@@ -1043,13 +1093,39 @@ static int handle_connect(SOCKET s, uint32_t tag, uint32_t devid, uint16_t port,
         if (st != CONN_CONNECTING) break;
     }
     if (st == CONN_CONNECTED) {
+        unsigned char *pre = NULL;
+        uint32_t prelen = 0;
         send_result(s, tag, RESULT_OK, plist_mode);
+        /* RESULT_OK 已发出：把 ready 之前设备推来的字节（ASR Initiate 等）补写到客户端，
+           此后设备数据由 rx 线程直接写 socket。 */
+        EnterCriticalSection(&g_lock);
+        if (g_dev.conns[ci].used) {
+            g_dev.conns[ci].ready = 1;
+            pre = g_dev.conns[ci].pre;
+            prelen = g_dev.conns[ci].prelen;
+            g_dev.conns[ci].pre = NULL;
+            g_dev.conns[ci].prelen = 0;
+            g_dev.conns[ci].precap = 0;
+        }
+        LeaveCriticalSection(&g_lock);
+        if (pre) {
+            if (prelen && send_all(s, pre, (int)prelen) != 0) {
+                EnterCriticalSection(&g_lock);
+                g_dev.conns[ci].state = CONN_DEAD;
+                LeaveCriticalSection(&g_lock);
+                shutdown(s, SD_BOTH);
+            }
+            free(pre);
+        }
         return ci;
     }
     EnterCriticalSection(&g_lock);
     if (g_dev.conns[ci].used && g_dev.conns[ci].state == CONN_CONNECTING) {
         send_tcp_locked(&g_dev.conns[ci], TH_RST, NULL, 0);
     }
+    if (g_dev.conns[ci].pre) { free(g_dev.conns[ci].pre); g_dev.conns[ci].pre = NULL; }
+    g_dev.conns[ci].prelen = g_dev.conns[ci].precap = 0;
+    g_dev.conns[ci].ready = 0;
     g_dev.conns[ci].used = 0;
     g_dev.conns[ci].state = CONN_DEAD;
     LeaveCriticalSection(&g_lock);
