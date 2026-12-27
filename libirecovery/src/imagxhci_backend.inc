@@ -175,6 +175,8 @@ static int imag_control_transfer_retval(irecv_client_t client, uint8_t bm_reques
 		if (rv) *rv = (uint32_t)n;
 		return IRECV_E_SUCCESS;
 	}
+	debug("imag_ctrl fail rt=%02x req=%02x v=%04x i=%04x w=%u -> cc=0x%x resid=%u\n",
+	      bm_request_type, b_request, w_value, w_index, w_length, cc, resid);
 	if ((cc & 0xFFFF0000u) == 0xFFFF0000u) return IRECV_E_TIMEOUT;
 	if (cc == 6) return IRECV_E_USB_STATUS;   /* STALL */
 	return IRECV_E_UNKNOWN_ERROR;
