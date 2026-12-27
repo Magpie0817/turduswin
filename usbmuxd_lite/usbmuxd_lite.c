@@ -129,6 +129,7 @@ typedef struct muxdev {
 
 /* ---------------- 全局 ---------------- */
 static HANDLE g_h = INVALID_HANDLE_VALUE;
+static HANDLE g_mux_ev = NULL;   /* 有 mux 会话时置位：libirecovery 的事件扫描据此让路 */
 static CRITICAL_SECTION g_usb;    /* 驱动 IO 串行化 */
 static CRITICAL_SECTION g_lock;   /* 设备/连接状态 */
 static CRITICAL_SECTION g_loglock;
@@ -724,6 +725,7 @@ static void mux_dev_stop(void)
     if (!g_dev.used) { LeaveCriticalSection(&g_lock); return; }
     id = g_dev.id;
     g_dev.used = 0;
+    if (g_mux_ev) ResetEvent(g_mux_ev);
     for (i = 0; i < 16; i++) {
         muxconn *c = &g_dev.conns[i];
         if (c->used) {
@@ -842,6 +844,8 @@ static int mux_dev_start(int port, uint16_t pid, const unsigned char *dd)
     g_dev.mps_in = mps_in; g_dev.mps_out = mps_out;
     g_dev.state = 0;   /* 等 version 回复 */
     g_dev.used = 1;
+    if (!g_mux_ev) g_mux_ev = CreateEventA(NULL, TRUE, FALSE, "Local\\ImagXhciMuxActive");
+    if (g_mux_ev) SetEvent(g_mux_ev);
     /* 发 version 请求（此时 version=0 → 8 字节头） */
     vh.major = htonl(2); vh.minor = htonl(0); vh.padding = 0;
     r = mux_send_packet_locked(MUX_PROTO_VERSION, &vh, sizeof(vh), NULL, 0);

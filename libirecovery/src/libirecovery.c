@@ -2659,6 +2659,17 @@ static int _irecv_imag_scan(struct irecv_imag_dev_ctx *out, int max)
 	uint32_t p;
 
 	if (max <= 0) return 0;
+	/* 如果 usbmuxd_lite 正持有设备（正常/restore 模式的 mux 会话），
+	   本轮完全不碰 EP0：两边同时发控制请求 + 旧代码的 0x103 重寻址会把
+	   mux 的批量端点配置清掉。 */
+	{
+		HANDLE ev = OpenEventA(SYNCHRONIZE, FALSE, "Local\\ImagXhciMuxActive");
+		if (ev) {
+			DWORD w = WaitForSingleObject(ev, 0);
+			CloseHandle(ev);
+			if (w == WAIT_OBJECT_0) return 0;
+		}
+	}
 	h = imag_open_ctrl();
 	if (h == INVALID_HANDLE_VALUE) return 0;
 	if (imag_get_info(h, &info) != 0 || info.MaxPorts == 0) {
@@ -2671,16 +2682,21 @@ static int _irecv_imag_scan(struct irecv_imag_dev_ctx *out, int max)
 		int r;
 
 		if (!(info.Connected & (1u << (p - 1)))) continue;
-		if (imag_port_enable(h, (int)p, 3) != 0) {
-			if (imag_port_enable(h, (int)p, 0x103) != 0) continue;
-		}
-		memset(dd, 0, sizeof(dd));
-		r = imag_ctrl_xfer(h, 0x80, 0x06, 0x0100, 0, dd, 18, 0, 1500, NULL, NULL);
-		if (r < 18) {
-			/* 设备自己重启过 -> 槽/地址失效，强制复位重新寻址一次 */
-			if (imag_port_enable(h, (int)p, 0x103) == 0) {
-				memset(dd, 0, sizeof(dd));
-				r = imag_ctrl_xfer(h, 0x80, 0x06, 0x0100, 0, dd, 18, 0, 1500, NULL, NULL);
+		{
+			BOOL was_addressed = (imag_port_enable(h, (int)p, 3) == 0);
+			if (!was_addressed) {
+				if (imag_port_enable(h, (int)p, 0x103) != 0) continue;
+			}
+			memset(dd, 0, sizeof(dd));
+			r = imag_ctrl_xfer(h, 0x80, 0x06, 0x0100, 0, dd, 18, 0, 1500, NULL, NULL);
+			if (r < 18) {
+				/* 已寻址的端口读不到就跳过本轮：不能强制 0x103 复位——
+				   那会清掉 mux 配置（BulkDci=0）并让设备重新枚举。 */
+				if (was_addressed) continue;
+				if (imag_port_enable(h, (int)p, 0x103) == 0) {
+					memset(dd, 0, sizeof(dd));
+					r = imag_ctrl_xfer(h, 0x80, 0x06, 0x0100, 0, dd, 18, 0, 1500, NULL, NULL);
+				}
 			}
 		}
 		if (r < 18) continue;
