@@ -7,7 +7,7 @@
  * 使用同文件里定义在上面的静态辅助函数（irecv_get_string_descriptor_ascii、
  * irecv_load_device_info_from_iboot_string 等）。
  *
- * 依赖的驱动 ioctl 与 xtest.c（https://github.com/Magpie0817/imagxhci）保持一致。
+ * 依赖的驱动 ioctl 与 xtest.c（D:/Dev/imagxhci/xhci）保持一致。
  */
 #ifndef IMAGXHCI_BACKEND_INC
 #define IMAGXHCI_BACKEND_INC
@@ -218,46 +218,67 @@ static void imag_ep_configure(irecv_client_t client, unsigned char endpoint)
 static int imag_bulk_xfer(irecv_client_t client, unsigned char endpoint, unsigned char *data,
                           int length, int *transferred, unsigned int timeout)
 {
-	unsigned char inbuf[16 + 0x10000];
-	unsigned char outbuf[16 + 0x10000];
-	ULONG *h = (ULONG *)inbuf;
-	DWORD got = 0;
-	int is_in = (endpoint & 0x80) ? 1 : 0;
+    unsigned char inbuf[16 + 0x8000];
+    unsigned char outbuf[16 + 0x8000];
+    ULONG *h;
+    DWORD got = 0;
+    int is_in = (endpoint & 0x80) ? 1 : 0;
+    int done = 0, total = 0;
 
-	if (transferred) *transferred = 0;
-	if (length < 0 || length > 0x10000) return -1;
+    if (transferred) *transferred = 0;
+    if (length < 0) return -1;
 
-	imag_ep_configure(client, endpoint);
+    imag_ep_configure(client, endpoint);
 
-	memset(inbuf, 0, 16);
-	h[0] = (ULONG)endpoint;
-	if (is_in) {
-		/* 预留协议：h[1] == 0xFFFFFFFE → BULK IN，长度 h[2]，输出 [16B 头][数据] */
-		h[1] = 0xFFFFFFFEu;
-		h[2] = (ULONG)length;
-		if (imag_ioctl(client->handle, IMAG_XHCI_BULK, inbuf, 16, outbuf, 16 + (DWORD)length, &got) != 0)
-			return -1;
-		h = (ULONG *)outbuf;
-		if (h[2] == 1 || h[2] == 13) {
-			ULONG n = h[3] <= (ULONG)length ? h[3] : (ULONG)length;
-			if (n && data) memcpy(data, outbuf + 16, n);
-			if (transferred) *transferred = (int)n;
-			return 0;
-		}
-		return -1;
-	} else {
-		h[1] = (ULONG)length;
-		h[2] = 0;
-		if (length && data) memcpy(inbuf + 16, data, length);
-		if (imag_ioctl(client->handle, IMAG_XHCI_BULK, inbuf, 16 + (DWORD)length, outbuf, 16, &got) != 0)
-			return -1;
-		h = (ULONG *)outbuf;
-		if (h[2] == 1 || h[2] == 13) {
-			if (transferred) *transferred = length;
-			return 0;
-		}
-		return -1;
-	}
+    /* Pongo 会一次请求 1MB+ 的 bulk 传输；单次 ioctl 缓冲受限，按 32KB 分段 */
+    while (done < length || (length == 0 && done == 0)) {
+        int n = length - done;
+        int chunk = 0x8000;
+        if (n > chunk) n = chunk;
+
+        memset(inbuf, 0, 16);
+        h = (ULONG *)inbuf;
+        h[0] = (ULONG)endpoint;
+        if (is_in) {
+            h[1] = 0xFFFFFFFEu;
+            h[2] = (ULONG)n;
+            got = 0;
+            if (imag_ioctl(client->handle, IMAG_XHCI_BULK, inbuf, 16, outbuf, 16 + (DWORD)n, &got) != 0) {
+                if (transferred) *transferred = total;
+                return -1;
+            }
+            h = (ULONG *)outbuf;
+            if (h[2] == 1 || h[2] == 13) {
+                ULONG rn = h[3] <= (ULONG)n ? h[3] : (ULONG)n;
+                if (rn && data) memcpy(data + done, outbuf + 16, rn);
+                total += (int)rn;
+                done += (int)rn;
+                if ((int)rn < n) break;
+            } else {
+                if (transferred) *transferred = total;
+                return -1;
+            }
+        } else {
+            h[1] = (ULONG)n;
+            h[2] = 0;
+            if (n && data) memcpy(inbuf + 16, data + done, n);
+            if (imag_ioctl(client->handle, IMAG_XHCI_BULK, inbuf, 16 + (DWORD)n, outbuf, 16, &got) != 0) {
+                if (transferred) *transferred = total;
+                return -1;
+            }
+            h = (ULONG *)outbuf;
+            if (h[2] == 1 || h[2] == 13) {
+                total += n;
+                done += n;
+            } else {
+                if (transferred) *transferred = total;
+                return -1;
+            }
+        }
+        if (length == 0) break;
+    }
+    if (transferred) *transferred = total;
+    return 0;
 }
 
 static int imag_pongo_send_buffer(irecv_client_t client, unsigned char *data, int length, uint32_t *rv)
