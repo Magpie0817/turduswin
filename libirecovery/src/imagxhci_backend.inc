@@ -169,14 +169,29 @@ static int imag_control_transfer_retval(irecv_client_t client, uint8_t bm_reques
                                         uint16_t w_length, unsigned int timeout, uint32_t *rv)
 {
 	uint32_t cc = 0, resid = 0;
-	int n = imag_ctrl_xfer(client->handle, bm_request_type, b_request, w_value, w_index,
-	                       data, w_length, 0, timeout, &cc, &resid);
+	int n, tries = 0;
+	for (;;) {
+		cc = 0; resid = 0;
+		n = imag_ctrl_xfer(client->handle, bm_request_type, b_request, w_value, w_index,
+		                   data, w_length, 0, timeout, &cc, &resid);
+		if (n >= 0) break;
+		/* PongoOS（checkra1n）偶尔在忙的时候把控制请求 STALL 掉，稍等再发一次
+		   就好（驱动在 STALL 后已 Reset EP0，重发是干净的）。只对 Pongo 模式做。 */
+		if (client && client->mode == IRECV_K_PONGO_MODE && cc == 6 && tries < 8) {
+			tries++;
+			debug("imag_ctrl STALL retry %d rt=%02x req=%02x w=%u\n",
+			      tries, bm_request_type, b_request, w_length);
+			Sleep(2);
+			continue;
+		}
+		break;
+	}
 	if (n >= 0) {
 		if (rv) *rv = (uint32_t)n;
 		return IRECV_E_SUCCESS;
 	}
-	debug("imag_ctrl fail rt=%02x req=%02x v=%04x i=%04x w=%u -> cc=0x%x resid=%u\n",
-	      bm_request_type, b_request, w_value, w_index, w_length, cc, resid);
+	debug("imag_ctrl fail rt=%02x req=%02x v=%04x i=%04x w=%u -> cc=0x%x resid=%u (tries=%d)\n",
+	      bm_request_type, b_request, w_value, w_index, w_length, cc, resid, tries);
 	if ((cc & 0xFFFF0000u) == 0xFFFF0000u) return IRECV_E_TIMEOUT;
 	if (cc == 6) return IRECV_E_USB_STATUS;   /* STALL */
 	return IRECV_E_UNKNOWN_ERROR;
