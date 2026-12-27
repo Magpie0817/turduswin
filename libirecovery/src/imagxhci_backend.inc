@@ -123,8 +123,8 @@ static int imag_ctrl_xfer(HANDLE h, uint8_t rt, uint8_t req, uint16_t val, uint1
 	q->len = wlen;
 	/* timeout==0 在 libusb 语义是“等到设备回话为止”(PongoOS 的 SEPROM exploit
 	   可能要 20s+ 才服务 EP0)；驱动默认 5s + 4 次重试只够 ~20s，会误报 usb
-	   transfer error。改成 bit31(noRetry) + 120s 单次等待。 */
-	q->timeout = timeout_ms ? timeout_ms : (0x80000000u | 120000u);
+	   transfer error。改成单次等待 60s（不加 bit31：cc=4 事务错误仍需驱动自动重试）。 */
+	q->timeout = timeout_ms ? timeout_ms : 60000;
 	q->dataLen = dlen;               /* 驱动侧：0 才回退用 Length；这里总是显式给 */
 
 	if (!is_in && dlen) {
