@@ -631,7 +631,10 @@ static void mux_input_locked(const unsigned char *buf, int len)
     proto = ntohl(mh->protocol);
     mlen = ntohl(mh->length);
     if ((int)mlen != len) {
-        logmsg("mux packet size mismatch: hdr=%u got=%d", mlen, len);
+        logmsg("mux packet size mismatch: hdr=%u got=%d proto=%u head=%02x%02x%02x%02x%02x%02x%02x%02x %02x%02x%02x%02x%02x%02x%02x%02x",
+               mlen, len, proto,
+               buf[0],buf[1],buf[2],buf[3],buf[4],buf[5],buf[6],buf[7],
+               buf[8],buf[9],buf[10],buf[11],buf[12],buf[13],buf[14],buf[15]);
         return;
     }
     if (g_dev.version >= 2) g_dev.rx_seq = ntohs(mh->rx_seq);
@@ -682,7 +685,7 @@ static DWORD WINAPI dev_rx_thread(LPVOID p)
         LeaveCriticalSection(&g_lock);
         if (!alive) break;
         EnterCriticalSection(&g_usb);
-        r = imag_bulk_in(g_dev.ep_in, buf, USB_MRU, 15, &got, &cc);
+        r = imag_bulk_in(g_dev.ep_in, buf, USB_MRU, 250, &got, &cc);
         LeaveCriticalSection(&g_usb);
         if (r != 0 || got <= 0) continue;
         logmsg("bulk_in got=%d", got);

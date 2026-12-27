@@ -2682,6 +2682,24 @@ static int _irecv_imag_scan(struct irecv_imag_dev_ctx *out, int max)
 		int r;
 
 		if (!(info.Connected & (1u << (p - 1)))) continue;
+		/* 已知的 PongoOS 端口：绝不发 EP0 GET_DESCRIPTOR —— Pongo shell 正在用
+		   vendor 控制请求（0xa1/2、0xa1/1、0x21/3...）和 sep 模块交互，插一条标准
+		   描述符请求会打断它的控制序列（SEPROM exploit 期间 usb transfer error
+		   的根因之一）。这里只按端口是否还在线回报存活；设备真断开后 Connected
+		   位清掉、自然触发 remove 事件（bootux 之后等 disconnect 靠它）。 */
+		{
+			int pongo_port = 0;
+			FOREACH(struct irecv_usb_device_info *devinfo, &devices) {
+				if (devinfo->location == p && (uint16_t)devinfo->mode == IRECV_K_PONGO_MODE) { pongo_port = 1; break; }
+			} ENDFOREACH
+			if (pongo_port) {
+				out[n].port = (int)p;
+				out[n].pid = IRECV_K_PONGO_MODE;
+				out[n].serial_str[0] = 0;
+				n++;
+				continue;
+			}
+		}
 		{
 			BOOL was_addressed = (imag_port_enable(h, (int)p, 3) == 0);
 			if (!was_addressed) {
