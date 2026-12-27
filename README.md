@@ -88,7 +88,7 @@ usbmuxd_lite/            usbmuxd-compatible daemon (own code, GPL-3.0)
 | usbmuxd_lite | `idevice_id -l` on iPhone 8 Plus (normal mode) | ✅ lists the UDID |
 | usbmuxd_lite | `ideviceinfo` through mux to lockdownd (port 62078) | ✅ connects, stops at the trust prompt (pairing dialog pending on screen) |
 | idevicerestore fork | builds `turdus_merula.exe` (v1.3r3), `--show-hash` | ✅ blob SHA-384 matches the official release |
-| idevicerestore fork | full downgrade / restore flow | 🟡 A10 (iPhone9,1, iOS 11.0 tethered, gaster `PWND:[checkm8]` DFU): iBSS uploads, device enters recovery, Baseband/SE/RestoreSEP fetched, RestoreRamDisk/DeviceTree/RestoreSEP/KernelCache uploaded, then `ramdisk`/`devicetree`/`rsepfirmware` are STALLed by iBoot and `bootx` does not boot the ramdisk |
+| idevicerestore fork | full downgrade / restore flow | 🟡 A10 (iPhone9,1, iOS 11.0 tethered, pwned with `xtest apwn13L` -> `PWND:[yolo]`): iBSS -> recovery -> yolo DFU -> PongoOS (sep_racer, SEPROM exploit, ApImg4Ticket, RestoreSEP, SEP, kpf, overlay, bootux) -> **restore mode reached** (`connected to com.apple.mobile.restored, version 15`), HardwareInfo + NORData sent; stalls waiting for the next restored message after NORData (RX zero-packet issue being fixed). Earlier gaster `PWND:[checkm8]` runs stalled at `ramdisk`/`devicetree`/`rsepfirmware` STALL - fixed by using the checkra1n yolo payload |
 
 The upstream fork supports A9/A9X and A10/A10X recovery/downgrade; A11+ is not
 supported by turdus_merula.
@@ -158,9 +158,11 @@ Use one install prefix (here `$PREFIX`):
 
 * The **imagxhci** driver must be installed and running (device
   `\\.\ImagXhci`); build/installation scripts live in the imagxhci repo.
-* Pwn DFU with the driver's `xtest apwn <port>` (gaster checkm8 flow, writes
-  `PWND:[checkm8]`). libirecovery and turdus_merula then see the device
-  automatically.
+* Pwn DFU with the driver's `xtest apwn13L <port>` (imagxhci `apwn13L`
+  flow; leaves A10 in `PWND:[yolo]` DFU mode, which is what `turdus_merula -o`
+  needs). The older gaster `xtest apwn` (`PWND:[checkm8]`) reaches recovery
+  but its iBoot still STALLs the image commands. libirecovery and
+  turdus_merula then see the device automatically.
 * `irecovery.exe -q` queries the DFU device; `turdus_merula.exe -w <ipsw>` /
   `--load-shsh` etc. follow the upstream CLI (see `--help`).
 * Start `usbmuxd_lite.exe 27016` for normal-mode tools:
@@ -173,18 +175,21 @@ Use one install prefix (here `$PREFIX`):
 ## Known limitations / TODO
 
 * **The full turdus_merula restore has not been completed on hardware yet.**
-  On A10 (single-stage iBoot) the flow reaches the recovery-mode restore stage
-  (iBSS uploads and boots into recovery) and then iBoot STALLs the image
-  commands `setpicture 4`, `ramdisk`, `devicetree`, `rsepfirmware` while
-  `getenv`/`setenv`/`saveenv`/`bgcolor` succeed; `bootx` is accepted but the
-  device never switches to restore mode. The TSS ticket is fetched from the
-  latest signed *base* firmware, so target-version components are stitched
-  against digests that do not cover them (verified for `signed-SEP.img4`).
-  Upstream's flow pwns DFU with `turdusra1n` (`PWND:[yolo]`), whose payload
-  reportedly includes an "iBoot patch"; a gaster `PWND:[checkm8]` payload only
-  gets past the entry check (`dfu_get_pwned_dfu`), so this extra patch is the
-  suspected missing piece. The `YOLO:checkra1n` path used for second-stage
-  SoCs is not reachable with a gaster payload either.
+  Current state on A10 (iPhone 7, iPhone9,1, tethered iOS 11.0): the flow
+  runs iBSS -> recovery -> yolo DFU -> PongoOS -> restore mode and sends
+  HardwareInfo and NORData; it then stalls waiting for the next message from
+  restored because the first reply after NORData arrived as a zeroed 16 KB
+  bulk IN packet in usbmuxd_lite (the 15 ms RX poll kept stopping/resetting
+  the bulk IN endpoint; raised to 250 ms and header bytes are now logged).
+  Known flaky spots from upstream also apply: the SEPROM exploit and the
+  `bootux` hand-off occasionally fail/fall back to recovery - just re-enter
+  DFU and retry.
+* Fixed Windows-port issues found along the way: libfragmentzip's leaked
+  `#pragma pack(1)` (see patches/), `prog_mutex` not initialised in
+  `finalize_progress`, libirecovery event scanner and usbmuxd_lite fighting
+  over EP0 (mux-active event + no EP0 polling of Pongo ports + 60 s single
+  wait for no-timeout control transfers), and a re-address that cleared the
+  bulk endpoint setup during restore.
 * A pwned DFU device can report state 8 (`dfuMANIFEST-WAIT-RESET`) instead of
   state 2 after `xtest apwn`; `irecv_send_buffer` then aborts with "Unexpected
   state 8". One port reset / driver reopen returns it to state 2.
