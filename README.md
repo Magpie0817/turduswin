@@ -33,6 +33,7 @@ tools/                   small standalone helpers used for the A10 tether boot
                          (--jailbreak: checkra1n_kpf + ramdisk + bootx)
   cr_upload.py           host side of checkra1n's "submit bootstrap": connect
                          device port 1337 via usbmuxd_lite and send checkra1n.dmg
+  sshx.py                run commands on the jailbroken device (dropbear on usbmux port 44)
   reccmd.c / envtool.c   raw recovery-mode command / NVRAM helper
   pongo_shc.h            lz4-decode bootstrap blob (shared by the pongo senders)
 ```
