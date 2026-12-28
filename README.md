@@ -30,6 +30,9 @@ tools/                   small standalone helpers used for the A10 tether boot
   sendboot.c             send iBoot.img4 to PWND:[yolo] DFU (turdusra1n's DFU upload, no reset)
   sendpongo.c            send PongoOS to YOLO:checkra1n download mode
   tetherpongo.c          Pongo shell: sep_racer -> SEP -> kpf_tethered -> bootux
+                         (--jailbreak: checkra1n_kpf + ramdisk + bootx)
+  cr_upload.py           host side of checkra1n's "submit bootstrap": connect
+                         device port 1337 via usbmuxd_lite and send checkra1n.dmg
   reccmd.c / envtool.c   raw recovery-mode command / NVRAM helper
   pongo_shc.h            lz4-decode bootstrap blob (shared by the pongo senders)
 ```
@@ -133,6 +136,32 @@ Note the differences from the restore-time Pongo shell: sep_flag is `0x12`
 with the KPF hooks active); `bootx` is only used by the `-r checkra1n`
 jailbreak path.
 
+### Jailbreak path (`turdusra1n -r` equivalent)
+
+`tetherpongo.exe --jailbreak --verbose <signed-SEP.img4> <SEP.im4p>` replaces
+the tail of the sequence with the `-r` branch: `checkra1n_kpf` + `modload`,
+`checkra1n_ramdisk` + `ramdisk`, `kpf_flags 0x2`, `xargs rootdev=md0 -v`,
+`xfb`, `bootx`.  Do **not** add `rd=md0`: iOS `launchd` scans `kern.bootargs`
+for the literal `rd=md0` and then boots in **Restore environment** mode
+(skips mount-phase/usbmuxd etc., so no USB and `/private/var/tmp/.req` is
+missing).  With `rootdev=md0` only, the ramdisk payload patches the kernel,
+switches to the NAND rootfs and boots normally; while booting, the
+checkra1n payload listens on device `127.0.0.1:1337`.
+
+Host side (the part the original checkra1n CLI does): start `usbmuxd_lite`
+on the PC, then
+
+    python tools/cr_upload.py 27016 checkra1n.dmg
+
+It asks usbmuxd_lite for the device, `Connect`s to device port 1337, reads
+the banner (`'B'` + 8-byte ECID; `'A'` means a valid bootstrap is already
+installed) and streams the dmg (the device writes
+`/private/var/tmp/checkra1n.dmg`, verifies the signature and reboots into the
+loaderd stage).  `checkra1n.dmg` is the bootstrap embedded in the official
+checkra1n CLI (UDIF, ~5.2 MB): in the Linux CLI ELF find the trailing `koly`
+trailer, read `xmlOffset` at +216 (BE u64), locate the XML plist ending at
+the trailer and cut `[xml_start - xmlOffset, koly_end)`.
+
 ## Verified so far (2026-12-27)
 
 | Piece | Test | Result |
@@ -144,6 +173,7 @@ jailbreak path.
 | idevicerestore fork | full restore: A10 iPhone 7 (iPhone9,1) tethered **iOS 12.0 (16A366)**, pwn `apwn13L` -> `PWND:[yolo]` -> iBSS -> recovery -> yolo DFU -> PongoOS (sep_racer, SEPROM exploit, ApImg4Ticket, RestoreSEP, SEP, kpf, overlay, bootux) -> restore mode -> **3.05 GB filesystem (3.2 MB/s)**, baseband, SE firmware, all checkpoints -> `Restore Finished` / `DONE` | ✅ |
 | tether boot (Windows) | A10 iPhone 7 reboot from restored iOS 12.0: `A10_TETHER=1 A10_PFFLAG_D=1 xtest apwn13L` -> `sendboot iBoot.img4` -> `YOLO:checkra1n` -> `sendpongo` -> `tetherpongo` (SEP exploit, KPF `Applied patchset in 94 ms`, `bootux`) -> device reboots into iOS 12.0 **Hello setup screen** | ✅ |
 | driver 1.0.0.84 | bulk IN/OUT completion events matched to their own TRB (`EvtWaitTransferMatch`) | ✅ no more spurious 16 KB all-zero packets after multi-MB writes |
+| jailbreak (Windows) | A10 iPhone 7 on the restored iOS 12.0: `apwn13L` -> `sendboot` -> `sendpongo` -> `tetherpongo --jailbreak --verbose` -> `cr_upload.py` (5.2 MB bootstrap in 1.7 s) -> device reboots -> `SSH-2.0-dropbear_2020.81` on usbmux port 44, `root/alpine` login, `/var/binpack/{loaderd_hook,Applications/loader.app}` present | ✅ |
 
 The upstream fork supports A9/A9X and A10/A10X recovery/downgrade; A11+ is not
 supported by turdus_merula.
@@ -234,9 +264,9 @@ Use one install prefix (here `$PREFIX`):
   success), so iOS 12+ is recommended. Upstream-flaky spots still apply: the
   SEPROM exploit and the `bootux` hand-off occasionally fail/park in PongoOS
   or fall back to recovery - reboot to DFU and retry.
-* Jailbreak (`turdusra1n -r`: checkra1n KPF + checkra1n ramdisk + `bootx`)
-  is not implemented in the tools yet; `tetherpongo` only does the plain
-  tethered boot chain (`bootux`).
+* The jailbreak path stops after the checkra1n bootstrap is installed
+  (dropbear SSH + `loader.app`); installing Cydia itself is done from the
+  loader app on the device as usual.
 * Fixed Windows-port issues found along the way: libfragmentzip's leaked
   `#pragma pack(1)` (see patches/), `prog_mutex` not initialised in
   `finalize_progress`, libirecovery event scanner and usbmuxd_lite fighting

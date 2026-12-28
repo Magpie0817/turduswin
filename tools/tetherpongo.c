@@ -143,11 +143,39 @@ static int pongo_send(const unsigned char *buf, size_t size, const char *name)
     return 0;
 }
 
+static void usage(const char *p)
+{
+    fprintf(stderr,
+            "usage: %s [--jailbreak] [--manual-kpf] [--safemode] [--verbose] [--extra ARGS]\n"
+            "       <signed-SEP.img4> <SEP.im4p> [checkra1n_kpf.bin] [checkra1n_ramdisk.dmg]\n"
+            "  --jailbreak  turdusra1n -r path: kpf_tethered -> checkra1n_kpf ->\n"
+            "               checkra1n_ramdisk -> kpf_flags -> xargs rootdev=md0 -> bootx\n"
+            "  --manual-kpf jailbreak: send `kpf` (read console), then `bootux` instead of `bootx`\n",
+            p);
+}
+
 int main(int argc, char **argv)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
-    const char *sepfw_path = argc > 1 ? argv[1] : "sepfw.bin";
-    const char *sep_path   = argc > 2 ? argv[2] : "sep.im4p";
+    int jailbreak = 0, manual_kpf = 0, safemode = 0, verbose = 0;
+    const char *extra = NULL;
+    const char *pos[8];
+    int npos = 0;
+
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--jailbreak") == 0) jailbreak = 1;
+        else if (strcmp(argv[i], "--manual-kpf") == 0) manual_kpf = 1;
+        else if (strcmp(argv[i], "--safemode") == 0) safemode = 1;
+        else if (strcmp(argv[i], "--verbose") == 0) verbose = 1;
+        else if (strcmp(argv[i], "--extra") == 0 && i + 1 < argc) extra = argv[++i];
+        else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) { usage(argv[0]); return 0; }
+        else if (argv[i][0] == '-') { usage(argv[0]); return 1; }
+        else if (npos < 8) pos[npos++] = argv[i];
+    }
+    const char *sepfw_path = npos > 0 ? pos[0] : "sepfw.bin";
+    const char *sep_path   = npos > 1 ? pos[1] : "sep.im4p";
+    const char *ckpf_path  = npos > 2 ? pos[2] : "checkra1n_kpf.bin";
+    const char *cram_path  = npos > 3 ? pos[3] : "checkra1n_ramdisk.dmg";
 
     size_t sepfw_len = 0, sep_len = 0;
     unsigned char *sepfw = read_file(sepfw_path, &sepfw_len);
@@ -157,12 +185,23 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    size_t racer_len = 0, kpf_len = 0;
+    size_t racer_len = 0, kpf_len = 0, ckpf_len = 0, cram_len = 0;
     unsigned char *racer = zdecomp(sep_racer_bin, sep_racer_bin_len, &racer_len);
     unsigned char *kpf = zdecomp(kpf_bin, kpf_bin_len, &kpf_len);
     if (!racer || !kpf) return 1;
-    printf("modules: sep_racer=%u kpf_tethered=%u sepfw=%u sep=%u\n",
-           (unsigned)racer_len, (unsigned)kpf_len, (unsigned)sepfw_len, (unsigned)sep_len);
+    unsigned char *ckpf = NULL, *cram = NULL;
+    if (jailbreak) {
+        ckpf = read_file(ckpf_path, &ckpf_len);
+        cram = read_file(cram_path, &cram_len);
+        if (!ckpf || !cram) {
+            fprintf(stderr, "cannot read checkra1n blobs (%s / %s)\n", ckpf_path, cram_path);
+            return 1;
+        }
+    }
+    printf("modules: sep_racer=%u kpf_tethered=%u sepfw=%u sep=%u%s%u%s%u\n",
+           (unsigned)racer_len, (unsigned)kpf_len, (unsigned)sepfw_len, (unsigned)sep_len,
+           jailbreak ? " checkra1n_kpf=" : "", jailbreak ? (unsigned)ckpf_len : 0,
+           jailbreak ? " checkra1n_ramdisk=" : "", jailbreak ? (unsigned)cram_len : 0);
 
     irecv_error_t err = irecv_open_with_ecid(&g_client, 0);
     if (err != IRECV_E_SUCCESS) {
@@ -192,9 +231,57 @@ int main(int argc, char **argv)
     if (pongo_msg("modload\n") != 0) return 8;
     if (pongo_msg("kpf-tethered\n") != 0) return 9;
 
-    if (pongo_msg("bootux\n") != 0) return 10;
+    if (!jailbreak) {
+        if (pongo_msg("bootux\n") != 0) return 10;
+        drain_console();
+        printf("tetherpongo: done\n");
+        irecv_close(g_client);
+        return 0;
+    }
 
-    drain_console();
+    /* turdusra1n -r: stages 0xf..0x16 */
+    if (pongo_send(ckpf, ckpf_len, "checkra1n_kpf") != 0) return 10;
+    if (pongo_msg("modload\n") != 0) return 10;
+    if (pongo_send(cram, cram_len, "checkra1n_ramdisk") != 0) return 11;
+    if (pongo_msg("ramdisk\n") != 0) return 11;
+
+    {
+        unsigned flags = 0;
+        char msg[320];
+        if (verbose) flags |= 2;   /* mode & 0x400 (-V) */
+        if (safemode) flags |= 1;  /* mode & 0x1000 (-s) */
+        snprintf(msg, sizeof(msg), "kpf_flags 0x%08x\n", flags);
+        if (pongo_msg(msg) != 0) return 12;
+
+        snprintf(msg, sizeof(msg), "rootdev=md0");
+        if (extra && extra[0]) {
+            strncat(msg, " ", sizeof(msg) - strlen(msg) - 1);
+            strncat(msg, extra, sizeof(msg) - strlen(msg) - 1);
+        }
+        if (verbose) strncat(msg, " -v", sizeof(msg) - strlen(msg) - 1);
+        {
+            char xm[360];
+            snprintf(xm, sizeof(xm), "xargs %s\n", msg);
+            if (pongo_msg(xm) != 0) return 13;
+        }
+    }
+    if (verbose && pongo_msg("xfb\n") != 0) return 14;
+
+    if (manual_kpf) {
+        /* checkra1n kpf: `kpf` 手跑 patchset（可在此看到 Found ramdisk 等 console 输出），
+           然后 `bootux`（BOOT_FLAG_HARD，不再触发 preboot hook） */
+        if (pongo_msg("kpf\n") != 0) return 15;
+        for (int k = 0; k < 10; k++) { msleep(500); drain_console(); }
+        if (pongo_msg("bootux\n") != 0) return 15;
+        drain_console();
+        printf("Stage3 done (manual kpf + bootux)\n");
+    } else {
+        if (pongo_msg("bootx\n") != 0) return 15;
+        drain_console();
+        printf("Stage3 done\n");
+    }
+    printf("Finally, you need to execute the original checkra1n with CLI and submit the bootstrap.\n");
+    printf("eta s0n\n");
     printf("tetherpongo: done\n");
     irecv_close(g_client);
     return 0;
