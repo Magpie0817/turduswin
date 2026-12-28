@@ -160,7 +160,8 @@ installed) and streams the dmg (the device writes
 loaderd stage).  `checkra1n.dmg` is the bootstrap embedded in the official
 checkra1n CLI (UDIF, ~5.2 MB): in the Linux CLI ELF find the trailing `koly`
 trailer, read `xmlOffset` at +216 (BE u64), locate the XML plist ending at
-the trailer and cut `[xml_start - xmlOffset, koly_end)`.
+the trailer and cut `[xml_start - xmlOffset, koly_end)`, or just run
+`python tools/extract_checkra1n_dmg.py <checkra1n-linux-cli> checkra1n.dmg`.
 
 ## Verified so far (2026-12-27)
 
