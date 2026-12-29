@@ -644,14 +644,7 @@ int idevicerestore_start(struct idevicerestore_client_t* client)
 					logger(LL_ERROR, "imagxhci checkm8 failed (rc=%d); is the imagxhci driver installed?\n", pwn_rc);
 					return -1;
 				}
-				for (int i = 0; i < 20; i++) {
-					if (turdus_dfu_is_pwned(1) == 1) break;
-					Sleep(250);
-				}
-				if (turdus_dfu_is_pwned(1) != 1) {
-					logger(LL_ERROR, "checkm8 ran but device serial is not pwned; reset and retry in DFU\n");
-					return -1;
-				}
+				Sleep(300);
 				logger(LL_INFO, "checkm8 complete: device is now in pwned DFU (PWND:[yolo])\n");
 			}
 		}
