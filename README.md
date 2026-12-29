@@ -28,6 +28,7 @@ usbmuxd_lite/            usbmuxd-compatible daemon (own code, GPL-3.0)
   build.sh
 tools/                   small standalone helpers used for the A10 tether boot
   turdusra1n.c           unified Windows entry (-D pwn / -t tether boot / -r jailbreak + bootstrap)
+  imagxhci_menu.py       interactive Python menu (driver setup, pwn, tether/SHSH restore, IPSW download, boot/jailbreak)
   imagxhci_pwn.c         our A10 checkm8 module (extracted from imagxhci/tool/xtest.c, shared with merula)
   sendboot.c             send iBoot.img4 to PWND:[yolo] DFU (turdusra1n's DFU upload, no reset)
   sendpongo.c            send PongoOS to YOLO:checkra1n download mode
@@ -263,6 +264,12 @@ Use one install prefix (here `$PREFIX`):
     `-o` / `-w` no longer need a manual `xtest` step; `TURDUS_NO_AUTO_PWN=1`
     disables it. It prints `Powered by imagxhci` at startup (libirecovery's
     imagxhci backend prints the same line once to stderr).
+* `tools/imagxhci_menu.py` (Python 3.8+, stdlib only) wraps everything in an
+  interactive console: install/uninstall/status driver, pwn, tether restore (any
+  version via ipsw.me IPSW download), SHSH restore (`-w --load-shsh`), tethered
+  boot and checkra1n boot. It streams all raw output and logs to `logs/`, and
+  snapshots per-version iBoot/SEP assets from `cache/image4` into
+  `boots/<ECID>/<version>/`.
 * The old standalone flow is still available: `xtest apwn13L <port>` from
   imagxhci. The older gaster `xtest apwn` (`PWND:[checkm8]`) reaches recovery
   but its iBoot still STALLs the image commands. libirecovery and
