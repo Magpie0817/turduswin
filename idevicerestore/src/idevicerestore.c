@@ -705,22 +705,9 @@ int idevicerestore_start(struct idevicerestore_client_t* client)
 			}
 		}
 		else if (is_a9_variant_soc(client->cpid)) {
-			if ((client->flags & FLAG_LOAD_BSEP_SHC) && (client->flags & FLAG_LOAD_BSEP_PTE)) {
-				logger(LL_ERROR, "Conflict detected\n");
-				return -2;
-			}
-			if ((client->flags & FLAG_FETCH_BSEP_SHC) && (client->flags & FLAG_FETCH_BSEP_PTE)) {
-				logger(LL_ERROR, "Conflict detected\n");
-				return -2;
-			}
-			if ((client->flags & FLAG_FETCH_BSEP_PTE) && (client->flags & FLAG_LOAD_BSEP_PTE)) {
-				logger(LL_ERROR, "Conflict detected\n");
-				return -2;
-			}
-			if (!(client->flags & FLAG_CHECK_A9)) {
-				logger(LL_ERROR, "No exploit method selected\n");
-				return -2;
-			}
+			/* Modified 2026-12-29: A9/A9X is not implemented in the Windows build yet. */
+			logger(LL_ERROR, "A9/A9X downgrade is not implemented in this Windows build yet.\n");
+			return -2;
 		}
 		else if (is_a8_variant_soc(client->cpid)) {
 			if ((client->flags & FLAG_LOAD_BSEP_SHC) && (client->flags & FLAG_LOAD_BSEP_PTE)) {
