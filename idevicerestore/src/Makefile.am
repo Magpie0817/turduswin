@@ -65,6 +65,7 @@ idevicerestore_SOURCES += \
 	libDER/asn1Types.h libDER/libDER_config.h libDER/libDER.h \
 	turdus/pongo.c turdus/pongo.h \
 	turdus/merula.c turdus/merula.h \
+	turdus/pwnbridge.c \
 	stuff/cpf_bin.c stuff/cpf_bin.h \
 	stuff/kpf_bin.c stuff/kpf_bin.h \
 	stuff/overlay_iphoneos_bin.c stuff/overlay_tvos_bin.c stuff/overlay_bin.h \

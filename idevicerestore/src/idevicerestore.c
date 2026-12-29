@@ -77,6 +77,11 @@
 #include "stuff/overlay_bin.h"
 #include "stuff/union_bin.h"
 static char* ap_shsh_path = NULL;
+#ifdef _WIN32
+/* Modified 2026-12-29 (imagxhci): our own checkm8 pwn module, linked via turdus/pwnbridge.c */
+extern int turdus_pwn_a10(int port, int tether);
+extern int turdus_dfu_is_pwned(int port);
+#endif
 #endif
 
 #define VERSION_XML "version.xml"
@@ -621,6 +626,38 @@ int idevicerestore_start(struct idevicerestore_client_t* client)
 
 	idevicerestore_progress(client, RESTORE_STEP_DETECT, 0.2);
 	logger(LL_INFO, "Identified device as %s, %s\n", client->device->hardware_model, client->device->product_type);
+
+#ifdef HAVE_TURDUS_MERULA
+#ifdef _WIN32
+	/* Modified 2026-12-29 (imagxhci): if the device is in plain DFU, run our
+	 * A10 checkm8 automatically so -o / -w no longer need a manual xtest step.
+	 * Set TURDUS_NO_AUTO_PWN=1 to disable. */
+	if (client->mode == MODE_DFU && client->device && client->device->chip_id == 0x8010) {
+		const char *noauto = getenv("TURDUS_NO_AUTO_PWN");
+		if (!(noauto && noauto[0] == '1')) {
+			int pwnd = dfu_get_pwned_dfu(client);
+			if (pwnd != 0) {
+				dfu_client_free(client);
+				logger(LL_INFO, "plain DFU detected: running imagxhci checkm8 (A10)...\n");
+				int pwn_rc = turdus_pwn_a10(1, 0);
+				if (pwn_rc != 0) {
+					logger(LL_ERROR, "imagxhci checkm8 failed (rc=%d); is the imagxhci driver installed?\n", pwn_rc);
+					return -1;
+				}
+				for (int i = 0; i < 20; i++) {
+					if (turdus_dfu_is_pwned(1) == 1) break;
+					Sleep(250);
+				}
+				if (turdus_dfu_is_pwned(1) != 1) {
+					logger(LL_ERROR, "checkm8 ran but device serial is not pwned; reset and retry in DFU\n");
+					return -1;
+				}
+				logger(LL_INFO, "checkm8 complete: device is now in pwned DFU (PWND:[yolo])\n");
+			}
+		}
+	}
+#endif
+#endif
 
 	if ((client->flags & FLAG_PWN) && (client->mode != MODE_DFU)) {
 		logger(LL_ERROR, "you need to put your device into DFU mode to pwn it.\n");
@@ -3574,6 +3611,9 @@ int main(int argc, char* argv[])
 	const char* logfile = NULL;
 
 	logger_set_print_func(tty_print);
+#ifdef _WIN32
+	printf("Powered by imagxhci\n");
+#endif
 
 	struct idevicerestore_client_t* client = idevicerestore_client_new();
 	if (client == NULL) {

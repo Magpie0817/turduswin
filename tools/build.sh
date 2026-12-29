@@ -14,4 +14,5 @@ gcc -O2 -o reccmd.exe      reccmd.c      $INC $LIB
 gcc -O2 -o envtool.exe     envtool.c     $INC $LIB
 gcc -O2 -o sendpongo.exe   sendpongo.c   $LZ4 $INC $LIB -lzstd -I../idevicerestore/src
 gcc -O2 -o tetherpongo.exe tetherpongo.c $INC $LIB -lzstd
-echo "built: sendboot.exe reccmd.exe envtool.exe sendpongo.exe tetherpongo.exe"
+gcc -O2 -o turdusra1n.exe turdusra1n.c imagxhci_pwn.c $LZ4 $INC $LIB -lzstd -I../idevicerestore/src
+echo "built: sendboot.exe reccmd.exe envtool.exe sendpongo.exe tetherpongo.exe turdusra1n.exe"

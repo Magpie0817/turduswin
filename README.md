@@ -27,6 +27,8 @@ usbmuxd_lite/            usbmuxd-compatible daemon (own code, GPL-3.0)
   usbmuxd_lite.c
   build.sh
 tools/                   small standalone helpers used for the A10 tether boot
+  turdusra1n.c           unified Windows entry (-D pwn / -t tether boot / -r jailbreak + bootstrap)
+  imagxhci_pwn.c         our A10 checkm8 module (extracted from imagxhci/tool/xtest.c, shared with merula)
   sendboot.c             send iBoot.img4 to PWND:[yolo] DFU (turdusra1n's DFU upload, no reset)
   sendpongo.c            send PongoOS to YOLO:checkra1n download mode
   tetherpongo.c          Pongo shell: sep_racer -> SEP -> kpf_tethered -> bootux
@@ -245,11 +247,26 @@ Use one install prefix (here `$PREFIX`):
 
 * The **imagxhci** driver must be installed and running (device
   `\\.\ImagXhci`); build/installation scripts live in the imagxhci repo.
-* Pwn DFU with the driver's `xtest apwn13L <port>` (imagxhci `apwn13L`
-  flow; leaves A10 in `PWND:[yolo]` DFU mode, which is what `turdus_merula -o`
-  needs). The older gaster `xtest apwn` (`PWND:[checkm8]`) reaches recovery
+* **Unified entry (A10, new 2026-12-29)**: `turdusra1n.exe` replaces the
+  manual `xtest apwn13L` -> `sendboot` -> `sendpongo` -> `tetherpongo` chain:
+  * `turdusra1n.exe -D` - pwn DFU only (`PWND:[yolo]`, imagxhci pwn module,
+    prints the `imagxhci` ASCII banner).
+  * `turdusra1n.exe -t <iBoot.img4>` - pwn (tether variant: ForceDFU + sigcheck
+    flag) -> iBoot -> Pongo -> SEP/kpf_tethered -> bootux.
+  * `turdusra1n.exe -t <iBoot.img4> -r [-V]` - checkra1n jailbreak branch and
+    automatic bootstrap upload (auto-starts `usbmuxd_lite.exe 27016`, sends
+    `checkra1n.dmg` on port 1337 when the device appears).
+  * A9 / other upstream options are not implemented and print
+    `not implemented in this build`.
+  * `turdus_merula.exe` runs the same pwn module automatically when it finds a
+    plain A10 DFU device (`plain DFU detected: running imagxhci checkm8`), so
+    `-o` / `-w` no longer need a manual `xtest` step; `TURDUS_NO_AUTO_PWN=1`
+    disables it. It prints `Powered by imagxhci` at startup (libirecovery's
+    imagxhci backend prints the same line once to stderr).
+* The old standalone flow is still available: `xtest apwn13L <port>` from
+  imagxhci. The older gaster `xtest apwn` (`PWND:[checkm8]`) reaches recovery
   but its iBoot still STALLs the image commands. libirecovery and
-  turdus_merula then see the device automatically.
+  turdus_merula see the device automatically.
 * `irecovery.exe -q` queries the DFU device; `turdus_merula.exe -w <ipsw>` /
   `--load-shsh` etc. follow the upstream CLI (see `--help`).
 * Start `usbmuxd_lite.exe 27016` for normal-mode tools:

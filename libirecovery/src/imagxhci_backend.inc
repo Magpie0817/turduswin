@@ -55,6 +55,12 @@ static int imag_ioctl(HANDLE h, DWORD code, void *in, DWORD inLen, void *out, DW
 /* 打开控制器并按"正常枚举"参数初始化：BSR=0（真发 SET_ADDRESS）、自动 Reset EP0 */
 static HANDLE imag_open_ctrl(void)
 {
+	/* Modified 2026-12-29 (imagxhci): one-time startup credit on stderr */
+	static int imag_banner_shown = 0;
+	if (!imag_banner_shown) {
+		imag_banner_shown = 1;
+		fprintf(stderr, "Powered by imagxhci\n");
+	}
 	HANDLE h = CreateFileA("\\\\.\\ImagXhci", GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
 	ULONG zero = 0;
 	if (h == INVALID_HANDLE_VALUE) {
