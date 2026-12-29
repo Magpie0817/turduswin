@@ -434,7 +434,12 @@ def choose_boot_set(version=None):
         sets = [s for s in sets if s["version"] == version]
     if not sets:
         print("[!] 没有找到缓存的引导文件（iBoot.img4）。")
-        print("    请先完成一次无 SHSH 降级（菜单 5），或手动输入 iBoot 路径。")
+        print("    tether 引导开机需要 3 个与设备/版本匹配的文件：")
+        print("      1) iBoot.img4         (恢复时由 turdus_merula 个性化生成)")
+        print("      2) signed-SEP.img4    (恢复时生成的 SEP img4)")
+        print("      3) SEP.im4p           (目标版本 IPSW 里的 SEP.im4p)")
+        print("    通常完成一次无 SHSH 降级（菜单 5）后会在 cache/image4 自动保存并快照；")
+        print("    也可手动指定（例如之前备份的 boot12 目录里的文件）。")
         p = input("iBoot.img4 路径（直接回车取消）: ").strip().strip('"')
         if not p:
             return None
@@ -442,8 +447,51 @@ def choose_boot_set(version=None):
         if not ib.exists():
             print(f"[!] 文件不存在: {ib}")
             return None
-        return {"version": extract_version_from_name(ib.name) or "?", "ecid": "?", "iboot": ib,
-                "sepfw": None, "sep": None, "source": "manual", "mtime": ib.stat().st_mtime}
+        info = parse_image4_name(ib.name)
+        ver = info[2] if info else (extract_version_from_name(ib.name) or "?")
+        ecid = info[0] if info else "?"
+        product = info[1] if info else DEVICE_ID
+        # try to locate matching SEP files next to iBoot or in cache/image4
+        sep = None
+        sepfw = None
+        search_dirs = [ib.parent]
+        if CACHE_IMAGE4.exists():
+            search_dirs.append(CACHE_IMAGE4)
+        for d in search_dirs:
+            if ver != "?":
+                c = sorted(d.glob(f"*-{product}-{ver}-SEP.im4p"))
+                if c and sep is None:
+                    sep = c[0]
+            c2 = sorted(d.glob("*-signed-SEP.img4"))
+            if c2 and sepfw is None:
+                sepfw = c2[0]
+            if sep is None and sepfw is None:
+                c3 = sorted(d.glob("*SEP.im4p"))
+                if c3 and sep is None:
+                    sep = c3[0]
+        print(f"[*] iBoot: {ib}")
+        if sepfw:
+            print(f"[*] 自动找到 signed-SEP.img4: {sepfw}")
+        if sep:
+            print(f"[*] 自动找到 SEP.im4p: {sep}")
+        if not sepfw:
+            q = input("signed-SEP.img4 路径（回车使用包内默认 sepfw.bin，仅 12.0 适用）: ").strip().strip('"')
+            if q:
+                pq = Path(q)
+                if pq.exists():
+                    sepfw = pq
+                else:
+                    print(f"[!] 找不到 {pq}，将使用默认")
+        if not sep:
+            q = input("SEP.im4p 路径（回车使用包内默认 sep.im4p，仅 12.0 适用）: ").strip().strip('"')
+            if q:
+                pq = Path(q)
+                if pq.exists():
+                    sep = pq
+                else:
+                    print(f"[!] 找不到 {pq}，将使用默认")
+        return {"version": ver, "ecid": ecid, "iboot": ib,
+                "sepfw": sepfw, "sep": sep, "source": "manual", "mtime": ib.stat().st_mtime}
     # dedupe by (ecid, version), prefer snapshots ("boots")
     dedup = {}
     for s in sets:
@@ -668,10 +716,16 @@ def action_boot(jailbreak=False, version=None):
             print(f"[!] checkra1n 仅支持 iOS 12.0-14.8.1，当前缓存版本 {ver} 可能不支持越狱分支。")
             if input("仍要继续？(yes/no): ").strip().lower() != "yes":
                 return
+    sepfw_ok = bool(bs.get("sepfw") and Path(bs["sepfw"]).exists())
+    sep_ok = bool(bs.get("sep") and Path(bs["sep"]).exists())
+    if not sepfw_ok or not sep_ok:
+        print("[!] 注意: 缺少该版本的 signed-SEP.img4 或 SEP.im4p，将使用包内默认文件（对应 iOS 12.0）。")
+        if ver != "12.0" and input("继续用 12.0 的 SEP 文件尝试引导？(yes/no): ").strip().lower() != "yes":
+            return
     cmd = [require_exe(EXE_RA1N), "-t", str(bs["iboot"])]
-    if bs.get("sepfw") and Path(bs["sepfw"]).exists():
+    if sepfw_ok:
         cmd += ["-i", str(bs["sepfw"])]
-    if bs.get("sep") and Path(bs["sep"]).exists():
+    if sep_ok:
         cmd += ["-p", str(bs["sep"])]
     if jailbreak:
         cmd += ["-r", "-V"]
