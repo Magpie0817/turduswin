@@ -252,9 +252,11 @@ Use one install prefix (here `$PREFIX`):
   manual `xtest apwn13L` -> `sendboot` -> `sendpongo` -> `tetherpongo` chain:
   * `turdusra1n.exe -D` - pwn DFU only (`PWND:[yolo]`, imagxhci pwn module,
     prints the `imagxhci` ASCII banner).
-  * `turdusra1n.exe -t <iBoot.img4>` - pwn (tether variant: ForceDFU + sigcheck
-    flag) -> iBoot -> Pongo -> SEP/kpf_tethered -> bootux.
-  * `turdusra1n.exe -t <iBoot.img4> -r [-V]` - checkra1n jailbreak branch and
+  * `turdusra1n.exe -t <iBoot.img4> -i <signed-SEP.img4> -p <SEP.im4p>` - pwn
+    (tether variant: ForceDFU + sigcheck flag) -> iBoot -> Pongo ->
+    SEP/kpf_tethered -> bootux. `-i` and `-p` are required; the old bundled
+    12.0 `sepfw.bin`/`sep.im4p` defaults were removed.
+  * `turdusra1n.exe -t <iBoot.img4> -i ... -p ... -r [-V]` - checkra1n jailbreak branch and
     automatic bootstrap upload (auto-starts `usbmuxd_lite.exe 27016`, sends
     `checkra1n.dmg` on port 1337 when the device appears).
   * A9 / other upstream options are not implemented and print
@@ -265,11 +267,14 @@ Use one install prefix (here `$PREFIX`):
     disables it. It prints `Powered by imagxhci` at startup (libirecovery's
     imagxhci backend prints the same line once to stderr).
 * `tools/imagxhci_menu.py` (Python 3.8+, stdlib only) wraps everything in an
-  interactive console: install/uninstall/status driver, pwn, tether restore (any
-  version via ipsw.me IPSW download), SHSH restore (`-w --load-shsh`), tethered
-  boot and checkra1n boot. It streams all raw output and logs to `logs/`, and
-  snapshots per-version iBoot/SEP assets from `cache/image4` into
-  `boots/<ECID>/<version>/`.
+  interactive console: install/uninstall/status driver, pwn, tether restore and
+  SHSH restore (`-w --load-shsh`) with a numbered version list per device
+  (ipsw.me IPSW download, no forced 12.0 default), device selection for the A10
+  family (iPhone9,1/9,3/9,2/9,4, iPod9,1, iPad7,5/7,6), tethered boot and
+  checkra1n boot. It streams all raw output and logs to `logs/`, snapshots
+  per-version iBoot/signed-SEP/SEP.im4p assets from `cache/image4` into
+  `boots/<ECID>/<version>/`, and refuses to boot when any of the three is
+  missing instead of falling back to bundled files.
 * The old standalone flow is still available: `xtest apwn13L <port>` from
   imagxhci. The older gaster `xtest apwn` (`PWND:[checkm8]`) reaches recovery
   but its iBoot still STALLs the image commands. libirecovery and

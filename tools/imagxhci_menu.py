@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-imagxhci × turduswin 控制台自动化菜单 (A10 / iPhone 7)
+imagxhci × turduswin 控制台自动化菜单 (A10 家族)
 
 功能：
   安装/卸载/查看 imagxhci 驱动
@@ -36,9 +36,20 @@ LOGS = BASE / "logs"
 IPSW_DIR = BASE / "ipsw"
 BOOTS_DIR = BASE / "boots"
 CACHE_IMAGE4 = BASE / "cache" / "image4"
-DEVICE_ID = "iPhone9,1"          # iPhone 7 (Global / A10 / d10ap)
-DEVICE_NAME = "iPhone 7 (iPhone9,1 / d10ap)"
-DEFAULT_VERSION = "12.0"
+# A10 (T8010 / CPID 0x8010) family.  Other SoCs (A10X etc.) are not supported
+# by the imagxhci pwn module (CPID:8010 only).
+A10_DEVICES = [
+    ("iPhone9,1", "iPhone 7 (Global)"),
+    ("iPhone9,3", "iPhone 7 (GSM)"),
+    ("iPhone9,2", "iPhone 7 Plus (Global)"),
+    ("iPhone9,4", "iPhone 7 Plus (GSM)"),
+    ("iPod9,1",  "iPod touch 7"),
+    ("iPad7,5",  "iPad 6 (WiFi)"),
+    ("iPad7,6",  "iPad 6 (Cellular)"),
+]
+CONFIG_PATH = BASE / "config.json"
+DEVICE_ID = "iPhone9,1"
+DEVICE_NAME = "iPhone 7 (Global) [iPhone9,1]"
 IPSW_API = "https://api.ipsw.me/v4/device/{id}?type=ipsw"
 UA = "imagxhci-menu/1.0"
 
@@ -48,6 +59,71 @@ EXE_MERULA = TOOLS / "turdus_merula.exe"
 EXE_XTEST = TOOLS / "xtest.exe"
 
 IS_WIN = os.name == "nt"
+
+
+def device_label(dev_id):
+    for did, name in A10_DEVICES:
+        if did == dev_id:
+            return f"{name} [{did}]"
+    return dev_id
+
+
+def set_device(dev_id):
+    global DEVICE_ID, DEVICE_NAME
+    DEVICE_ID = dev_id
+    DEVICE_NAME = device_label(dev_id)
+
+
+def load_config():
+    if CONFIG_PATH.exists():
+        try:
+            cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+            did = cfg.get("device")
+            if any(did == d for d, _ in A10_DEVICES):
+                set_device(did)
+                return cfg
+        except Exception:
+            pass
+    return {}
+
+
+def save_config():
+    try:
+        cfg = {}
+        if CONFIG_PATH.exists():
+            try:
+                cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+            except Exception:
+                cfg = {}
+        cfg["device"] = DEVICE_ID
+        CONFIG_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=1), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def select_device_interactive(first_run=False):
+    if first_run:
+        print("\n首次运行：请选择设备型号（A10 家族，CPID 0x8010）")
+    else:
+        print("\n=== 切换设备型号（A10 家族，CPID 0x8010） ===")
+    for i, (did, name) in enumerate(A10_DEVICES, 1):
+        cur = "  <- 当前" if did == DEVICE_ID else ""
+        print(f"  [{i}] {name:26} {did}{cur}")
+    while True:
+        try:
+            sel = input(f"选择编号 [回车保持 {DEVICE_ID}]: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return
+        if not sel:
+            save_config()
+            return
+        if sel.isdigit() and 1 <= int(sel) <= len(A10_DEVICES):
+            set_device(A10_DEVICES[int(sel) - 1][0])
+            save_config()
+            print(f"[*] 已选择设备: {DEVICE_NAME}")
+            return
+        print("输入无效，请输入 1-%d" % len(A10_DEVICES))
 
 
 def init_console():
@@ -166,26 +242,28 @@ def find_firmware(version=None, build=None):
     return None
 
 
-def print_version_choices(prefix=None, limit=30):
+def print_version_choices(prefix=None, limit=None, numbered=False):
     try:
         fws = load_firmwares().get("firmwares", [])
     except Exception as e:
         print(f"[!] 获取固件列表失败: {e}")
-        return
-    shown = 0
+        return []
+    listed = []
     print(f"可用版本（{DEVICE_NAME}）：")
     for f in fws:
         v = f.get("version", "")
         if prefix and not v.startswith(prefix):
             continue
-        mark = "  [仍在签名]" if f.get("signed") else ""
-        print(f"  {v:8} {f.get('buildid',''):8}{mark}")
-        shown += 1
-        if shown >= limit:
+        listed.append(f)
+        mark = "  [签名中]" if f.get("signed") else ""
+        idx = f"[{len(listed):3}] " if numbered else "  "
+        print(f"{idx}{v:8} {f.get('buildid',''):8}{mark}")
+        if limit and len(listed) >= limit:
             print("  ...")
             break
-    if shown == 0:
+    if not listed:
         print("  (无匹配版本)")
+    return listed
 
 
 def extract_version_from_name(name):
@@ -204,6 +282,44 @@ def extract_version_from_name(name):
 def extract_build_from_name(name):
     m = re.search(r"_(\d{2}[A-Z][0-9A-Za-z]+)(?:_Restore\.ipsw|[_.]|$)", name)
     return m.group(1) if m else None
+
+
+def pick_version_interactive(title="目标版本", default_text=None):
+    """List all firmwares for the selected device and let the user choose a
+    version (by index / exact version / prefix / build / local IPSW / URL).
+    Returns (version, build, ipsw_path, fw) or None if cancelled."""
+    listed = []
+    try:
+        listed = print_version_choices(numbered=True)
+    except Exception as e:
+        print(f"[!] 获取在线固件列表失败: {e}")
+        print("    仍可直接输入版本号、本地 .ipsw 路径或 URL")
+    while True:
+        hint = f" [回车 {default_text}]" if default_text else ""
+        try:
+            v = input(f"{title}（编号/版本号/路径/URL，list 重新列出）{hint}: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return None
+        v = v.strip().strip('"').strip("'")
+        if not v:
+            if default_text:
+                v = default_text
+            else:
+                print_version_choices(numbered=True)
+                continue
+        if v.lower() == "list":
+            print_version_choices(numbered=True)
+            continue
+        if v.isdigit() and listed and 1 <= int(v) <= len(listed):
+            v = listed[int(v) - 1].get("version")
+        try:
+            info = resolve_firmware_interactive(v)
+        except Exception as e:
+            print(f"[!] 获取/下载失败: {e}")
+            continue
+        if info:
+            return info
 
 
 def resolve_firmware_interactive(version_or_path):
@@ -366,8 +482,15 @@ def list_boot_sets():
             parts = d.relative_to(BOOTS_DIR).parts
             ecid = parts[0] if len(parts) >= 1 else ""
             ver = parts[1] if len(parts) >= 2 else "?"
+            product = ""
+            try:
+                for line in (d / "info.txt").read_text(encoding="utf-8").splitlines():
+                    if line.startswith("product="):
+                        product = line.split("=", 1)[1].strip()
+            except Exception:
+                pass
             sets.append({
-                "version": ver, "ecid": ecid, "iboot": ib,
+                "version": ver, "ecid": ecid, "product": product, "iboot": ib,
                 "sepfw": d / "signed-SEP.img4", "sep": d / "SEP.im4p",
                 "source": "boots", "mtime": ib.stat().st_mtime,
             })
@@ -382,7 +505,7 @@ def list_boot_sets():
             sep = CACHE_IMAGE4 / f"{ecid}-{product}-{ver}-SEP.im4p"
             sepfw = CACHE_IMAGE4 / f"{ecid}-{product}-signed-SEP.img4"
             sets.append({
-                "version": ver, "ecid": ecid, "iboot": ib,
+                "version": ver, "ecid": ecid, "product": product, "iboot": ib,
                 "sepfw": sepfw, "sep": sep,
                 "source": "cache", "mtime": ib.stat().st_mtime,
             })
@@ -394,7 +517,7 @@ def snapshot_boot_assets(version):
     if not CACHE_IMAGE4.exists():
         return None
     iboot = None
-    candidates = sorted(CACHE_IMAGE4.glob(f"*-iPhone9,1-{version}-iBoot.img4"), key=lambda p: p.stat().st_mtime, reverse=True)
+    candidates = sorted(CACHE_IMAGE4.glob(f"*-{DEVICE_ID}-{version}-iBoot.img4"), key=lambda p: p.stat().st_mtime, reverse=True)
     if candidates:
         iboot = candidates[0]
     else:
@@ -407,7 +530,7 @@ def snapshot_boot_assets(version):
     if not iboot:
         return None
     info = parse_image4_name(iboot.name)
-    ecid, product, ver = (info[0], info[1], info[2]) if info else ("unknown", "iPhone9,1", version)
+    ecid, product, ver = (info[0], info[1], info[2]) if info else ("unknown", DEVICE_ID, version)
     dest = BOOTS_DIR / ecid / ver
     dest.mkdir(parents=True, exist_ok=True)
     shutil.copy2(iboot, dest / "iBoot.img4")
@@ -430,16 +553,19 @@ def snapshot_boot_assets(version):
 
 def choose_boot_set(version=None):
     sets = list_boot_sets()
+    # keep entries matching the selected device when product is known
+    if any(s.get("product") for s in sets):
+        sets = [s for s in sets if (not s.get("product")) or s.get("product") == DEVICE_ID]
     if version:
         sets = [s for s in sets if s["version"] == version]
     if not sets:
-        print("[!] 没有找到缓存的引导文件（iBoot.img4）。")
+        print(f"[!] 没有找到 {DEVICE_NAME} 的缓存引导文件（iBoot.img4）。")
         print("    tether 引导开机需要 3 个与设备/版本匹配的文件：")
         print("      1) iBoot.img4         (恢复时由 turdus_merula 个性化生成)")
         print("      2) signed-SEP.img4    (恢复时生成的 SEP img4)")
         print("      3) SEP.im4p           (目标版本 IPSW 里的 SEP.im4p)")
-        print("    通常完成一次无 SHSH 降级（菜单 5）后会在 cache/image4 自动保存并快照；")
-        print("    也可手动指定（例如之前备份的 boot12 目录里的文件）。")
+        print("    请先完成一次该版本的无 SHSH 降级（菜单 5）；或手动指定已有文件。")
+        print("    注意: 不会回退使用包内默认 SEP 文件。")
         p = input("iBoot.img4 路径（直接回车取消）: ").strip().strip('"')
         if not p:
             return None
@@ -474,23 +600,19 @@ def choose_boot_set(version=None):
             print(f"[*] 自动找到 signed-SEP.img4: {sepfw}")
         if sep:
             print(f"[*] 自动找到 SEP.im4p: {sep}")
-        if not sepfw:
-            q = input("signed-SEP.img4 路径（回车使用包内默认 sepfw.bin，仅 12.0 适用）: ").strip().strip('"')
-            if q:
-                pq = Path(q)
-                if pq.exists():
-                    sepfw = pq
-                else:
-                    print(f"[!] 找不到 {pq}，将使用默认")
-        if not sep:
-            q = input("SEP.im4p 路径（回车使用包内默认 sep.im4p，仅 12.0 适用）: ").strip().strip('"')
-            if q:
-                pq = Path(q)
-                if pq.exists():
-                    sep = pq
-                else:
-                    print(f"[!] 找不到 {pq}，将使用默认")
-        return {"version": ver, "ecid": ecid, "iboot": ib,
+        if not sepfw or not sepfw.exists():
+            q = input("signed-SEP.img4 路径（必须提供，留空=中止）: ").strip().strip('"')
+            sepfw = Path(q) if q else None
+            if not sepfw or not sepfw.exists():
+                print("[!] 缺少 signed-SEP.img4，无法引导。")
+                return None
+        if not sep or not sep.exists():
+            q = input("SEP.im4p 路径（必须提供，留空=中止）: ").strip().strip('"')
+            sep = Path(q) if q else None
+            if not sep or not sep.exists():
+                print("[!] 缺少 SEP.im4p，无法引导。")
+                return None
+        return {"version": ver, "ecid": ecid, "product": product, "iboot": ib,
                 "sepfw": sepfw, "sep": sep, "source": "manual", "mtime": ib.stat().st_mtime}
     # dedupe by (ecid, version), prefer snapshots ("boots")
     dedup = {}
@@ -499,18 +621,23 @@ def choose_boot_set(version=None):
         if key not in dedup or s["source"] == "boots":
             dedup[key] = s
     sets = sorted(dedup.values(), key=lambda s: s["mtime"], reverse=True)
-    if len(sets) > 1:
-        print("找到多个引导版本：")
-        for i, s in enumerate(sets, 1):
-            print(f"  [{i}] iOS {s['version']}  ECID {s['ecid']}  ({s['source']})  {s['iboot'].name}")
-        while True:
-            sel = input("选择编号（直接回车选最新的）: ").strip()
-            if not sel:
-                break
-            if sel.isdigit() and 1 <= int(sel) <= len(sets):
-                return sets[int(sel) - 1]
-            print("输入无效")
-    return sets[0]
+    print(f"找到可用的引导版本（{DEVICE_NAME}）：")
+    for i, s in enumerate(sets, 1):
+        tag = []
+        if not (s.get("sepfw") and Path(s["sepfw"]).exists()):
+            tag.append("缺 signed-SEP.img4")
+        if not (s.get("sep") and Path(s["sep"]).exists()):
+            tag.append("缺 SEP.im4p")
+        warn = ("  [!] " + ", ".join(tag)) if tag else ""
+        prod = s.get("product") or "?"
+        print(f"  [{i}] iOS {s['version']:8} ECID {s['ecid']}  {prod}  ({s['source']}){warn}")
+    while True:
+        sel = input("选择编号（直接回车选最新的）: ").strip()
+        if not sel:
+            return sets[0]
+        if sel.isdigit() and 1 <= int(sel) <= len(sets):
+            return sets[int(sel) - 1]
+        print("输入无效")
 
 
 # --------------------------------------------------------------------------
@@ -543,7 +670,7 @@ def action_driver_status():
 
 
 def action_pwn():
-    print("\n[*] 请先让 iPhone 7 进入 DFU 模式。")
+    print(f"\n[*] 请先让 {DEVICE_NAME} 进入 DFU 模式。")
     pause("进入 DFU 后按回车开始 pwn...")
     rc, _ = run_logged([require_exe(EXE_RA1N), "-D"], "pwn")
     if rc == 0:
@@ -555,24 +682,13 @@ def action_pwn():
 
 def action_tether_downgrade():
     print("\n=== 无 SHSH 降级（tethered restore） ===")
-    print(f"设备: {DEVICE_NAME}；目标不限于 12.0（10.x / 11.x / 12.x 等，12.0 最稳定）。")
-    print("提示: 输入版本号（如 12.0）；也可输入 list 查看版本、粘贴本地 .ipsw 路径或 URL。")
-    while True:
-        v = input(f"目标版本 [回车默认 {DEFAULT_VERSION}]: ").strip()
-        if not v:
-            v = DEFAULT_VERSION
-        if v.lower() == "list":
-            print_version_choices()
-            continue
-        try:
-            info = resolve_firmware_interactive(v)
-        except Exception as e:
-            print(f"[!] 获取/下载失败: {e}")
-            pause()
-            return
-        if info:
-            version, build, ipsw_path, fw = info
-            break
+    print(f"设备: {DEVICE_NAME}")
+    print("目标版本可自行选择：从下方列表输入编号，或直接输入版本号/本地 .ipsw 路径/URL。")
+    info = pick_version_interactive("目标版本")
+    if not info:
+        print("已取消")
+        pause(); return
+    version, build, ipsw_path, fw = info
     print(f"\n[*] 目标: iOS {version or '?'} (build {build or '?'})")
     print(f"    IPSW: {ipsw_path}")
     print("\n[!] 恢复会清空手机数据！")
@@ -580,7 +696,7 @@ def action_tether_downgrade():
     if confirm != "yes":
         print("已取消")
         return
-    print("\n[*] 请让 iPhone 7 进入 DFU 模式（黑屏状态，不要进恢复模式）。")
+    print(f"\n[*] 请让 {DEVICE_NAME} 进入 DFU 模式（黑屏状态，不要进恢复模式）。")
     pause("进入 DFU 后按回车开始恢复...")
     rc, log = run_logged([require_exe(EXE_MERULA), "-o", "-y", "-P", str(ipsw_path)], f"restore_tether_{version or 'ver'}")
     text = ""
@@ -594,7 +710,11 @@ def action_tether_downgrade():
         if version:
             snap = snapshot_boot_assets(version)
             if not snap:
-                print("[!] 没在 cache/image4 里找到该版本的 iBoot.img4，引导时请手动指定路径。")
+                print("[!] 没在 cache/image4 里找到该版本的 iBoot.img4，引导时将报错并需要手动指定文件。")
+            else:
+                missing = [f for f in ("iBoot.img4", "SEP.im4p", "signed-SEP.img4") if not (snap / f).exists()]
+                if missing:
+                    print(f"[!] 缺少引导文件: {', '.join(missing)}；引导前需要补齐，不会使用包内默认 SEP 文件。")
         print("\n[*] 恢复完成后设备通常会重启进入恢复/黑屏，需要每次重新进 DFU 再引导开机。")
         if "yes" == input("现在立即引导开机吗？(yes/no): ").strip().lower():
             action_boot(jailbreak=False, version=version)
@@ -647,27 +767,11 @@ def action_shsh_downgrade():
         m = re.search(r"(\d+\.\d+(?:\.\d+)?)", p.name)
         if m:
             ver_guess = m.group(1)
-    while True:
-        prompt = f"目标版本 [回车使用 {ver_guess or '手动输入'}]"
-        if build_guess:
-            prompt += f" (build {build_guess})"
-        v = input(prompt + ": ").strip()
-        if not v:
-            v = ver_guess or ""
-        if not v:
-            print("需要输入目标版本号，例如 12.0")
-            continue
-        if v.lower() == "list":
-            print_version_choices()
-            continue
-        try:
-            info = resolve_firmware_interactive(v)
-        except Exception as e:
-            print(f"[!] 获取/下载失败: {e}")
-            pause(); return
-        if info:
-            version, build, ipsw_path, fw = info
-            break
+    info = pick_version_interactive("目标版本", default_text=ver_guess or None)
+    if not info:
+        print("已取消")
+        pause(); return
+    version, build, ipsw_path, fw = info
 
     print(f"\n[*] 目标: iOS {version or '?'} (build {build or '?'})")
     print(f"    SHSH:   {p}")
@@ -676,7 +780,7 @@ def action_shsh_downgrade():
     if input("确认继续？(输入 yes): ").strip().lower() != "yes":
         print("已取消")
         return
-    print("\n[*] 请让 iPhone 7 进入 DFU 模式。")
+    print(f"\n[*] 请让 {DEVICE_NAME} 进入 DFU 模式。")
     pause("进入 DFU 后按回车开始 SHSH 恢复...")
     rc, log = run_logged(
         [require_exe(EXE_MERULA), "-w", "--load-shsh", str(p), "-y", "-P", str(ipsw_path)],
@@ -718,19 +822,23 @@ def action_boot(jailbreak=False, version=None):
                 return
     sepfw_ok = bool(bs.get("sepfw") and Path(bs["sepfw"]).exists())
     sep_ok = bool(bs.get("sep") and Path(bs["sep"]).exists())
-    if not sepfw_ok or not sep_ok:
-        print("[!] 注意: 缺少该版本的 signed-SEP.img4 或 SEP.im4p，将使用包内默认文件（对应 iOS 12.0）。")
-        if ver != "12.0" and input("继续用 12.0 的 SEP 文件尝试引导？(yes/no): ").strip().lower() != "yes":
-            return
-    cmd = [require_exe(EXE_RA1N), "-t", str(bs["iboot"])]
-    if sepfw_ok:
-        cmd += ["-i", str(bs["sepfw"])]
-    if sep_ok:
-        cmd += ["-p", str(bs["sep"])]
+    missing = []
+    if not sepfw_ok:
+        missing.append("signed-SEP.img4")
+    if not sep_ok:
+        missing.append("SEP.im4p")
+    if missing:
+        print(f"[!] 缺少引导文件: {', '.join(missing)}（iOS {ver}）。无法引导。")
+        print("    请先对该版本完成一次 tether 恢复（菜单 5）以生成 iBoot/signed-SEP 与 SEP.im4p，")
+        print("    或在选择引导版本时提供对应文件。不会使用包内默认的 12.0 文件。")
+        pause(); return
+    print(f"[*] SEP img4 : {bs['sepfw']}")
+    print(f"[*] SEP im4p : {bs['sep']}")
+    cmd = [require_exe(EXE_RA1N), "-t", str(bs["iboot"]), "-i", str(bs["sepfw"]), "-p", str(bs["sep"])]
     if jailbreak:
         cmd += ["-r", "-V"]
     print("    等价命令:", " ".join(cmd))
-    print("\n[*] 请让 iPhone 7 进入 DFU 模式（黑屏状态）。")
+    print(f"\n[*] 请让 {DEVICE_NAME} 进入 DFU 模式（黑屏状态）。")
     pause("进入 DFU 后按回车开始引导...")
     rc, log = run_logged(cmd, "boot_jb" if jailbreak else "boot")
     if rc == 0:
@@ -754,7 +862,7 @@ def menu():
     while True:
         print()
         hr("=")
-        print("  imagxhci × turduswin 自动化菜单  —  iPhone 7 (A10 / iPhone9,1)")
+        print(f"  imagxhci × turduswin 自动化菜单  —  {DEVICE_NAME}")
         hr("=")
         print("  [1] 安装 imagxhci 驱动")
         print("  [2] 卸载 imagxhci 驱动（还原 usbxhci）")
@@ -765,6 +873,7 @@ def menu():
         print("  [7] 有线引导开机（tether boot）")
         print("  [8] 有线引导越狱（tether boot + checkra1n）")
         print("  [9] 查看设备串号（xtest dfuserial）")
+        print("  [10] 切换设备型号（A10 家族：iPhone 7/7 Plus、iPod touch 7、iPad 6）")
         print("  [0] 退出")
         hr("-")
         try:
@@ -791,13 +900,16 @@ def menu():
                 action_boot(jailbreak=True)
             elif choice == "9":
                 action_xtest_diag()
+            elif choice == "10":
+                select_device_interactive()
+                pause()
             elif choice == "0":
                 print("再见")
                 return
             elif choice == "":
                 continue
             else:
-                print("无效选项，请输入 0-9")
+                print("无效选项，请输入 0-10")
         except KeyboardInterrupt:
             print("\n[已取消当前操作]")
         except Exception as e:
@@ -810,6 +922,10 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help"):
         print(__doc__)
         return 0
+    first = not CONFIG_PATH.exists()
+    load_config()
+    if first:
+        select_device_interactive(first_run=True)
     try:
         menu()
     except KeyboardInterrupt:

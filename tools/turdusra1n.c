@@ -7,8 +7,8 @@
  *   -r, --checkra1n              with -t: checkra1n jailbreak path + submit bootstrap
  *
  * Options:
- *   -i, --sep-img4 PATH          signed SEP img4 (default: sepfw.bin)
- *   -p, --sep-im4p PATH          SEP.im4p (default: sep.im4p)
+ *   -i, --sep-img4 PATH          signed SEP img4 (required for -t; no bundled default)
+ *   -p, --sep-im4p PATH          SEP.im4p (required for -t; no bundled default)
  *   -V, --verbose-boot           verbose boot (kpf_flags 2, xargs -v, xfb)
  *   -e, --extra-bootargs ARGS    extra xargs args
  *   -s, --safemode               safemode flag (kpf_flags 1)
@@ -40,7 +40,7 @@
 #include "../idevicerestore/src/stuff/kpf_bin.c"
 #include <zstd.h>
 
-#define VERSION "turduswin 1.0.0 (A10)"
+#define VERSION "turduswin 1.0.1 (A10)"
 #define PONGO_MAGIC_VALUE 0x1337cafebabe4100ULL
 #define IPF_NONE 0
 #define IPF_SIG_CHECK_PATCH (1 << 0)
@@ -69,6 +69,7 @@ static char *resolve_file(const char *explicit_path, const char *name)
         fprintf(stderr, "file not found: %s\n", explicit_path);
         return NULL;
     }
+    if (!name || !name[0]) return NULL;
     char buf[MAX_PATH * 2];
     if (g_exe_dir[0]) {
         snprintf(buf, sizeof(buf), "%s%s", g_exe_dir, name);
@@ -783,8 +784,8 @@ static void usage(const char *p)
     printf("  -t, --tethered-boot-a10 PATH   Tethered boot A10 (pwn + iBoot + Pongo + SEP + KPF)\n");
     printf("  -r, --checkra1n                With -t: checkra1n jailbreak + submit bootstrap\n");
     printf("Options:\n");
-    printf("  -i, --sep-img4 PATH            signed SEP img4 (default: sepfw.bin)\n");
-    printf("  -p, --sep-im4p PATH            SEP.im4p (default: sep.im4p)\n");
+    printf("  -i, --sep-img4 PATH            signed SEP img4 (REQUIRED for -t, no default)\n");
+    printf("  -p, --sep-im4p PATH            SEP.im4p (REQUIRED for -t, no default)\n");
     printf("  -V, --verbose-boot             verbose boot\n");
     printf("  -e, --extra-bootargs ARGS      extra boot args\n");
     printf("  -s, --safemode                 boot safemode (checkra1n flag)\n");
@@ -870,6 +871,12 @@ int main(int argc, char **argv)
 
     /* -t tethered boot */
     if (!iboot) { fprintf(stderr, "-t requires <iBoot.img4>\n"); return 1; }
+    if (!sep_img4 || !sep_im4p) {
+        fprintf(stderr, "error: -t requires explicit -i <signed-SEP.img4> and -p <SEP.im4p>\n");
+        fprintf(stderr, "       bundled 12.0 SEP defaults are no longer used; pass the files\n");
+        fprintf(stderr, "       generated for this device/version by the tether restore.\n");
+        return 1;
+    }
     if (!skip_pwn) {
         printf("\n=== [1/4] pwn DFU (A10 checkm8, tether variant) ===\n");
         int rc = imagxhci_pwn_a10(port, 1);
@@ -889,9 +896,9 @@ int main(int argc, char **argv)
         if (rc) { fprintf(stderr, "sendpongo failed rc=%d\n", rc); return 4; }
     }
     printf("\n=== [4/4] Pongo shell (SEP exploit + KPF%s) ===\n", jailbreak ? " + checkra1n" : "");
-    char *p_sepfw = resolve_file(sep_img4, "sepfw.bin");
-    char *p_sep = resolve_file(sep_im4p, "sep.im4p");
-    if (!p_sepfw || !p_sep) { fprintf(stderr, "cannot find SEP files\n"); return 5; }
+    char *p_sepfw = resolve_file(sep_img4, NULL);
+    char *p_sep = resolve_file(sep_im4p, NULL);
+    if (!p_sepfw || !p_sep) { fprintf(stderr, "cannot find SEP files (-i/-p)\n"); return 5; }
     size_t sepfw_len = 0, sep_len = 0;
     unsigned char *sepfw = read_file(p_sepfw, &sepfw_len);
     unsigned char *sep = read_file(p_sep, &sep_len);
